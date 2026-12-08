@@ -102,6 +102,9 @@ static int profile;
 static double profile_start, profile_emulation, profile_video;
 static unsigned int profile_frames, profile_blits;
 static unsigned long profile_bytes;
+extern int Atari800_profile;
+extern double Atari800_profile_time[3];
+extern unsigned int Atari800_profile_count[2];
 
 /* V36 timer.device ABI, with the time fields kept separate from libc timeval. */
 struct AmigaTimerRequest {
@@ -1115,7 +1118,7 @@ int main(int argc, char **argv)
         else if (strcmp(argv[i], "-aga") == 0)
             experimental_aga = TRUE;
         else if (strcmp(argv[i], "-profile") == 0)
-            profile = TRUE;
+            profile = Atari800_profile = TRUE;
         else if (wide || strcmp(argv[i], "-rtg320") == 0)
             requested_width = wide ? VISIBLE_WIDTH : 320;
         else
@@ -1154,10 +1157,20 @@ int main(int argc, char **argv)
             if (profile_start == 0.0)
                 profile_start = t0;
             else if (t2 - profile_start >= 2.0) {
+                const unsigned int drawn = Atari800_profile_count[0];
+                const unsigned int skipped = Atari800_profile_count[1];
                 printf("frames %u: emulation %.2f ms, video %.2f ms, blits %u (%lu bytes) per frame\n",
                        profile_frames, 1000.0 * profile_emulation / profile_frames,
                        1000.0 * profile_video / profile_frames,
                        profile_blits / profile_frames, profile_bytes / profile_frames);
+                printf("  ANTIC_Frame drawn %.2f ms (%u), skipped %.2f ms (%u); POKEY+sound %.2f ms; rest %.2f ms\n",
+                       drawn ? 1000.0 * Atari800_profile_time[0] / drawn : 0.0, drawn,
+                       skipped ? 1000.0 * Atari800_profile_time[1] / skipped : 0.0, skipped,
+                       1000.0 * Atari800_profile_time[2] / profile_frames,
+                       1000.0 * (profile_emulation - Atari800_profile_time[0] -
+                                 Atari800_profile_time[1] - Atari800_profile_time[2]) / profile_frames);
+                Atari800_profile_time[0] = Atari800_profile_time[1] = Atari800_profile_time[2] = 0.0;
+                Atari800_profile_count[0] = Atari800_profile_count[1] = 0;
                 profile_start = t2;
                 profile_emulation = profile_video = 0.0;
                 profile_frames = profile_blits = 0;

@@ -164,6 +164,18 @@ int PCPROF_Start(void)
     return TRUE;
 }
 
+void PCPROF_Reset(void)
+{
+    if (timer_bit < 0)
+        return;
+    Disable();
+    for (unsigned int h = 0; h < hunk_count; ++h)
+        memset(hunks[h].buckets, 0, ((hunks[h].size >> BUCKET_SHIFT) + 1) * sizeof(unsigned long));
+    samples = other_task = supervisor = outside = no_frame = 0;
+    Enable();
+    puts("PC profile restarted");
+}
+
 void PCPROF_Stop(void)
 {
     if (timer_bit < 0)

@@ -970,6 +970,13 @@ int PLATFORM_Keyboard(void)
 
         const unsigned int raw = message->Code & 0x7f;
         const int down = !(message->Code & IECODE_UP_PREFIX);
+        /* Keypad * restarts the PC profile, e.g. once the game is running. */
+        if (pc_profile && raw == 0x5d) {
+            if (down)
+                PCPROF_Reset();
+            ReplyMsg((struct Message *)message);
+            continue;
+        }
         const int mask = console_mask(raw);
         INPUT_key_shift = !!(message->Qualifier & (IEQUALIFIER_LSHIFT | IEQUALIFIER_RSHIFT));
         const int new_press = down && !keys_down[raw];
@@ -1113,7 +1120,8 @@ int main(int argc, char **argv)
             puts("  -window2x           Workbench window at 640x384");
             puts("  -aga                Experimental 256-colour PAL AGA video");
             puts("  -profile            Print emulation and blit times every 2 seconds");
-            puts("  -pcprof             Sample the PC and write T:Atari800.pcprof at exit");
+            puts("  -pcprof             Sample the PC and write T:Atari800.pcprof at exit;");
+            puts("                      keypad * restarts the sampling");
         }
         if (strcmp(argv[i], "-nocounters") == 0)
             show_counters = FALSE;

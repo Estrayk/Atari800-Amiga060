@@ -42,6 +42,10 @@ CRASH_MENU equ 0        ; enable crash menu output
 NEW_CYCLE_EXACT equ 0   ; set to 1 to use the new cycle exact CPU emulation
   endif
 
+  ifnd PC6502_SAMPLE
+PC6502_SAMPLE equ 0     ; set to 1 to publish the 6502 PC for the -pcprof sampler
+  endif
+
   opt    P=68040,L1,O+,W-
 
   xref _GTIA_GetByte
@@ -105,6 +109,10 @@ NEW_CYCLE_EXACT equ 0   ; set to 1 to use the new cycle exact CPU emulation
   xref _UI_Run
   endif
   xref _CPU_IRQ
+  ifne PC6502_SAMPLE
+  xref _pcprof_6502_pc
+  xref _pcprof_in_cpu
+  endif
   xdef _CPU_GO_m68k
   xdef _CPU_GetStatus
   xdef _CPU_PutStatus
@@ -703,6 +711,9 @@ _CPU_PutStatus:
 
 _CPU_GO_m68k:
   movem.l d2-d7/a2-a6,-(a7)
+  ifne   PC6502_SAMPLE
+  st     _pcprof_in_cpu
+  endif
   move.l _ANTIC_xpos,CD
   lea    _MEMORY_mem,memory_pointer
   UPDATE_LOCAL_REGS
@@ -3285,6 +3296,9 @@ POKEY_TIMER_IRQ_DONE:
   endif
 ****************************************
   clr.b  _CPU_delayed_nmi
+  ifne   PC6502_SAMPLE
+  move.l PC6502,_pcprof_6502_pc
+  endif
   moveq  #0,d7
   move.b (PC6502)+,d7
   ifne   MONITOR_PROFILE
@@ -3295,6 +3309,9 @@ POKEY_TIMER_IRQ_DONE:
   jmp    (a3,d0.w)
 
 END_OF_CYCLE:
+  ifne   PC6502_SAMPLE
+  clr.b  _pcprof_in_cpu
+  endif
   ConvertSTATUS_RegP_destroy d0
   UPDATE_GLOBAL_REGS
   move.l CD,_ANTIC_xpos ;returned value

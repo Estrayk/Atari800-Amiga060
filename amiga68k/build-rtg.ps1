@@ -16,7 +16,9 @@ $sources = $files | ForEach-Object { Join-Path $src $_ }
 $output = 'Atari800-RTG'
 $flags = @()
 $cpuObject = Join-Path $root 'cpu-amiga.o'
-& "$tc\vasmm68k_mot.exe" -m68060 -Fhunk -phxass -DNEW_CYCLE_EXACT=1 -o $cpuObject "$root/cpu-amiga.asm"
+$cpuFlags = @()
+if ($ProfileMap) { $cpuFlags += '-DPC6502_SAMPLE=1' }
+& "$tc\vasmm68k_mot.exe" -m68060 -Fhunk -phxass -DNEW_CYCLE_EXACT=1 @cpuFlags -o $cpuObject "$root/cpu-amiga.asm"
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $c2pObject = Join-Path $root 'c2p1x1_8_c5_040.o'
 & "$tc\vasmm68k_mot.exe" -m68060 -Fhunk -phxass -o $c2pObject "$root/c2p1x1_8_c5_040.s"

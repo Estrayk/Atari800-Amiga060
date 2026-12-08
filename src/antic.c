@@ -184,6 +184,7 @@ static UBYTE *scratchFillLimit;
 
 #ifdef ANTIC_LINE_BUFFER
 static void mark_dirty(int row, int first, int end);
+static UBYTE line_sig_valid[Screen_HEIGHT];
 /* Writes made outside ANTIC_Frame (UI, LEDs, status text) go straight to
    Screen_atari, so record them for the platform blit. */
 static void mark_dirty_bytes(const UBYTE *ptr, ULONG size)
@@ -197,11 +198,14 @@ static void mark_dirty_bytes(const UBYTE *ptr, ULONG size)
 	if (last_row >= Screen_HEIGHT)
 		last_row = Screen_HEIGHT - 1;
 	if (row == last_row) {
+		line_sig_valid[row] = 0;
 		mark_dirty(row, (offset % Screen_WIDTH) / 4, (last % Screen_WIDTH) / 4 + 1);
 		return;
 	}
-	for (; row <= last_row; row++)
+	for (; row <= last_row; row++) {
+		line_sig_valid[row] = 0;
 		mark_dirty(row, 0, Screen_WIDTH / 4);
+	}
 }
 #endif
 
@@ -307,9 +311,12 @@ static void mark_dirty(int row, int first, int end)
 		ANTIC_dirty_end[row] = end;
 }
 
+static void invalidate_signatures(void);
+
 void ANTIC_MarkAllDirty(void)
 {
 	int row;
+	invalidate_signatures();
 	for (row = 0; row < Screen_HEIGHT; row++) {
 		ANTIC_dirty_first[row] = 0;
 		ANTIC_dirty_end[row] = Screen_WIDTH / 4;
@@ -322,12 +329,45 @@ void ANTIC_ClearDirty(void)
 	memset(ANTIC_dirty_end, 0, sizeof(ANTIC_dirty_end));
 }
 
+/* Signature of each committed row, computed from the cache-resident line
+   buffer. When a new line has the same 64-bit signature as the row it
+   replaces, the row is not read back from RAM: that read, a cache miss every
+   16 bytes, was the main cost of commit_line. Anything that writes
+   Screen_atari outside ANTIC_Frame clears the row's valid flag. */
+static ULONG line_sig[Screen_HEIGHT][2];
+static UBYTE line_sig_valid[Screen_HEIGHT];
+static ULONG *line_sig_screen;
+
+static void invalidate_signatures(void)
+{
+	memset(line_sig_valid, 0, sizeof(line_sig_valid));
+}
+
 static void commit_line(void)
 {
 	const ULONG *src = line_buffer;
 	ULONG *dst = screen_row;
 	int first = LINE_FIRST_LONG;
 	int end = LINE_END_LONG;
+	const int row = screen_row_index;
+	ULONG sig_mul = 0x811c9dc5, sig_rot = 0x6a09e667;
+	int i;
+
+	/* Two independent 32-bit hashes, paired so the 68060 can issue the
+	   multiply chain and the rotate chain in parallel. */
+	for (i = LINE_FIRST_LONG; i < LINE_END_LONG; i++) {
+		const ULONG x = src[i];
+		sig_mul = (sig_mul ^ x) * 0x01000193;
+		sig_rot = ((sig_rot << 5) | (sig_rot >> 27)) + x;
+	}
+	if (line_sig_valid[row] && line_sig[row][0] == sig_mul && line_sig[row][1] == sig_rot) {
+		screen_row += Screen_WIDTH / 4;
+		screen_row_index++;
+		return;
+	}
+	line_sig[row][0] = sig_mul;
+	line_sig[row][1] = sig_rot;
+	line_sig_valid[row] = 1;
 
 	/* Unrolled by two: most rows are unchanged, and the 68060 issues the
 	   two compares of a pair in parallel. LINE_END_LONG - LINE_FIRST_LONG is
@@ -2319,9 +2359,31 @@ static void draw_antic_e(int nchars, const UBYTE *antic_memptr, UWORD *ptr, cons
 	lookup2[0x80] = lookup2[0x20] = lookup2[0x08] = lookup2[0x02] = ANTIC_cl[C_PF1];
 	lookup2[0xc0] = lookup2[0x30] = lookup2[0x0c] = lookup2[0x03] = ANTIC_cl[C_PF2];
 
+#if defined(WORDS_UNALIGNED_OK) && !defined(DIRTYRECT)
+	/* Each nibble of screen data is two 2-bit pixels, i.e. four screen bytes:
+	   one long lookup and one long write per nibble instead of four of each. */
+	ULONG nibble[16];
+	{
+		const UWORD colour[4] = { ANTIC_cl[C_BAK], ANTIC_cl[C_PF0], ANTIC_cl[C_PF1], ANTIC_cl[C_PF2] };
+		int n;
+		for (n = 0; n < 16; n++)
+#ifdef WORDS_BIGENDIAN
+			nibble[n] = ((ULONG) colour[n >> 2] << 16) | colour[n & 3];
+#else
+			nibble[n] = ((ULONG) colour[n & 3] << 16) | colour[n >> 2];
+#endif
+	}
+	(void) background;
+#endif
+
 	CHAR_LOOP_BEGIN
 		UBYTE screendata = *antic_memptr++;
 		if (IS_ZERO_ULONG(t_pm_scanline_ptr)) {
+#if defined(WORDS_UNALIGNED_OK) && !defined(DIRTYRECT)
+			WRITE_VIDEO_LONG_UNALIGNED((ULONG *) ptr, nibble[screendata >> 4]);
+			WRITE_VIDEO_LONG_UNALIGNED(((ULONG *) ptr) + 1, nibble[screendata & 0x0f]);
+			ptr += 4;
+#else
 			if (screendata) {
 				WRITE_VIDEO(ptr++, lookup2[screendata & 0xc0]);
 				WRITE_VIDEO(ptr++, lookup2[screendata & 0x30]);
@@ -2330,6 +2392,7 @@ static void draw_antic_e(int nchars, const UBYTE *antic_memptr, UWORD *ptr, cons
 			}
 			else
 				DRAW_BACKGROUND(C_BAK)
+#endif
 		}
 		else {
 			const UBYTE *c_pm_scanline_ptr = (const UBYTE *) t_pm_scanline_ptr;
@@ -2981,6 +3044,12 @@ void ANTIC_Frame(int draw_display)
 	scrn_ptr = (UWORD *) line_buffer;
 	screen_row = Screen_atari;
 	screen_row_index = 0;
+	/* INPUT_DrawMousePointer XORs a pointer straight into Screen_atari. */
+	if (line_sig_screen != Screen_atari
+	 || INPUT_mouse_mode == INPUT_MOUSE_PEN || INPUT_mouse_mode == INPUT_MOUSE_GUN) {
+		invalidate_signatures();
+		line_sig_screen = Screen_atari;
+	}
 #else
 	scrn_ptr = (UWORD *) Screen_atari;
 #endif

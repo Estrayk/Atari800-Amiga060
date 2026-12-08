@@ -16,8 +16,9 @@
 #include <string.h>
 
 #include "pcprof.h"
+#include "memory.h"
 
-enum { MAX_HUNKS = 16, BUCKET_SHIFT = 4, FRAME_SEARCH_WORDS = 256 };
+enum { MAX_HUNKS = 16, BUCKET_SHIFT = 4 };
 enum { CIAICRB_TA = 0, CIAICRB_TB = 1, CIAICRF_SETCLR = 0x80,
        CIACR_START = 0x01, CIACR_LOAD = 0x10 };
 
@@ -67,41 +68,83 @@ static struct Task *emulator_task;
 static struct Library *ciab;
 static struct Interrupt sampler;
 static int timer_bit = -1;
-static volatile unsigned long samples, other_task, supervisor, outside, no_frame;
+static volatile unsigned long samples, other_task, supervisor, outside, no_frame, scanned;
+
+/* Set by the 6502 core when assembled with PC6502_SAMPLE=1. */
+unsigned long pcprof_6502_pc;
+unsigned char pcprof_in_cpu;
+static unsigned long *histogram_6502;
+static volatile unsigned long samples_6502;
+
+/* User-mode PCs outside the executable (OS or library code), by 16 bytes. */
+enum { OUTSIDE_SLOTS = 4096 };
+static unsigned long outside_pc[OUTSIDE_SLOTS], outside_count[OUTSIDE_SLOTS];
+static volatile unsigned long outside_lost;
+
+static void count_outside(unsigned long pc)
+{
+    const unsigned long key = pc >> BUCKET_SHIFT;
+    unsigned int slot = (key * 2654435761UL) >> 20;
+    for (unsigned int probe = 0; probe < 32; ++probe, slot = (slot + 1) & (OUTSIDE_SLOTS - 1)) {
+        if (outside_count[slot] == 0) {
+            outside_pc[slot] = key;
+            outside_count[slot] = 1;
+            return;
+        }
+        if (outside_pc[slot] == key) {
+            ++outside_count[slot];
+            return;
+        }
+    }
+    ++outside_lost;
+}
 
 static void sample(void)
 {
-    unsigned short *sp;
-    __asm volatile("move.l %%sp,%0" : "=r"(sp));
-
     ++samples;
     if (SysBase->ThisTask != emulator_task) {
         ++other_task;
         return;
     }
-    /* Frame format 0 of the level 6 autovector: SR, PC, then $0078. */
-    for (unsigned int i = 0; i < FRAME_SEARCH_WORDS; ++i) {
-        if (sp[i + 3] != 0x0078)
-            continue;
-        const unsigned short sr = sp[i];
-        const unsigned long pc = ((unsigned long)sp[i + 1] << 16) | sp[i + 2];
-        if (sr & 0x2000) {
-            ++supervisor;
+    /* An interrupt taken in user mode leaves the supervisor stack empty, so
+       its frame (SR, PC, format/vector $0078 for the level 6 autovector) is
+       the top 8 bytes below SysStkUpper. Any other vector there means the
+       CIA interrupt arrived inside another exception. */
+    const unsigned short *frame = (const unsigned short *)((unsigned long)SysBase->SysStkUpper - 8);
+    if (frame[3] != 0x0078) {
+        /* Fallback: the nearest level 6 frame above our own stack. */
+        const unsigned short *sp;
+        __asm volatile("move.l %%sp,%0" : "=r"(sp));
+        frame = NULL;
+        for (unsigned int i = 0; i < 256; ++i)
+            if (sp[i + 3] == 0x0078) {
+                frame = sp + i;
+                break;
+            }
+        if (!frame) {
+            ++no_frame;
             return;
         }
-        if (sr & 0xc700 || pc & 1)
-            continue;
-        for (unsigned int h = 0; h < hunk_count; ++h) {
-            const unsigned long offset = pc - hunks[h].start;
-            if (offset < hunks[h].size) {
-                ++hunks[h].buckets[offset >> BUCKET_SHIFT];
-                return;
-            }
-        }
-        ++outside;
+        ++scanned;
+    }
+    if (frame[0] & 0x2000) {
+        ++supervisor;
         return;
     }
-    ++no_frame;
+    const unsigned long pc = ((unsigned long)frame[1] << 16) | frame[2];
+    if (pcprof_in_cpu && histogram_6502) {
+        ++histogram_6502[(pcprof_6502_pc - (unsigned long)MEMORY_mem) & 0xffff];
+        ++samples_6502;
+    }
+    for (unsigned int h = 0; h < hunk_count; ++h) {
+        const unsigned long offset = pc - hunks[h].start;
+        if (offset < hunks[h].size) {
+            ++hunks[h].buckets[offset >> BUCKET_SHIFT];
+            return;
+        }
+    }
+    ++outside;
+    count_outside(pc);
 }
 
 static void start_timer(void)
@@ -144,6 +187,7 @@ int PCPROF_Start(void)
         ++hunk_count;
     }
     emulator_task = &process->pr_Task;
+    histogram_6502 = AllocVec(65536 * sizeof(unsigned long), MEMF_ANY | MEMF_CLEAR);
 
     ciab = OpenResource("ciab.resource");
     if (!ciab)
@@ -171,7 +215,11 @@ void PCPROF_Reset(void)
     Disable();
     for (unsigned int h = 0; h < hunk_count; ++h)
         memset(hunks[h].buckets, 0, ((hunks[h].size >> BUCKET_SHIFT) + 1) * sizeof(unsigned long));
-    samples = other_task = supervisor = outside = no_frame = 0;
+    samples = other_task = supervisor = outside = no_frame = scanned = 0;
+    if (histogram_6502)
+        memset(histogram_6502, 0, 65536 * sizeof(unsigned long));
+    samples_6502 = outside_lost = 0;
+    memset(outside_count, 0, sizeof(outside_count));
     Enable();
     puts("PC profile restarted");
 }
@@ -190,18 +238,38 @@ void PCPROF_Stop(void)
 
     FILE *out = fopen("T:Atari800.pcprof", "w");
     if (out) {
-        fprintf(out, "# samples %lu other_task %lu supervisor %lu outside %lu no_frame %lu\n",
-                samples, other_task, supervisor, outside, no_frame);
+        fprintf(out, "# samples %lu other_task %lu supervisor %lu outside %lu no_frame %lu scanned %lu\n",
+                samples, other_task, supervisor, outside, no_frame, scanned);
         for (unsigned int h = 0; h < hunk_count; ++h)
             fprintf(out, "# hunk %u size %lu\n", h, hunks[h].size);
+        for (unsigned int h = 0; h < hunk_count; ++h)
+            fprintf(out, "# hunk %u start $%08lx\n", h, hunks[h].start);
         for (unsigned int h = 0; h < hunk_count; ++h)
             for (unsigned long b = 0; b <= hunks[h].size >> BUCKET_SHIFT; ++b)
                 if (hunks[h].buckets[b])
                     fprintf(out, "%u %lx %lu\n", h, b << BUCKET_SHIFT, hunks[h].buckets[b]);
+        fprintf(out, "# outside_lost %lu\n", outside_lost);
+        for (unsigned int i = 0; i < OUTSIDE_SLOTS; ++i)
+            if (outside_count[i])
+                fprintf(out, "outside %08lx %lu\n", outside_pc[i] << BUCKET_SHIFT, outside_count[i]);
+        if (histogram_6502) {
+            fprintf(out, "# samples_6502 %lu\n", samples_6502);
+            for (unsigned long a = 0; a < 65536; ++a)
+                if (histogram_6502[a])
+                    fprintf(out, "pc6502 %04lx %lu\n", a, histogram_6502[a]);
+        }
         fclose(out);
+        /* Atari memory as the CPU sees it now, to disassemble hot 6502 code. */
+        BPTR file = Open("T:Atari800.mem", MODE_NEWFILE);
+        if (file) {
+            Write(file, MEMORY_mem, 65536);
+            Close(file);
+        }
         printf("PC profile: %lu samples written to T:Atari800.pcprof\n", samples);
     }
     for (unsigned int h = 0; h < hunk_count; ++h)
         FreeVec(hunks[h].buckets);
     hunk_count = 0;
+    FreeVec(histogram_6502);
+    histogram_6502 = NULL;
 }

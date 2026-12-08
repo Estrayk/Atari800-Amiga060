@@ -44,7 +44,16 @@
 #include "statesav.h"
 #endif
 
-UBYTE MEMORY_mem[65536 + 2];
+/* Bank and ROM switching copy whole blocks between these buffers; 8-byte
+   alignment (the most the Amiga hunk format allows for static data) lets
+   the copies run by longwords. */
+#ifdef __GNUC__
+#define MEMORY_COPY_ALIGN __attribute__((aligned(8)))
+#else
+#define MEMORY_COPY_ALIGN
+#endif
+
+UBYTE MEMORY_mem[65536 + 2] MEMORY_COPY_ALIGN;
 
 int MEMORY_ram_size = 64;
 
@@ -74,16 +83,16 @@ map_save save_map[2] = {
 
 #endif /* PAGED_ATTRIB */
 
-UBYTE MEMORY_basic[8192];
-UBYTE MEMORY_os[16384];
+UBYTE MEMORY_basic[8192] MEMORY_COPY_ALIGN;
+UBYTE MEMORY_os[16384] MEMORY_COPY_ALIGN;
 UBYTE MEMORY_xegame[8192];
 
 int MEMORY_xe_bank = 0;
 int MEMORY_selftest_enabled = 0;
 
-static UBYTE under_atarixl_os[16384];
-static UBYTE under_cart809F[8192];
-static UBYTE under_cartA0BF[8192];
+static UBYTE under_atarixl_os[16384] MEMORY_COPY_ALIGN;
+static UBYTE under_cart809F[8192] MEMORY_COPY_ALIGN;
+static UBYTE under_cartA0BF[8192] MEMORY_COPY_ALIGN;
 
 static int cart809F_enabled = FALSE;
 int MEMORY_cartA0BF_enabled = FALSE;
@@ -93,7 +102,7 @@ static ULONG atarixe_memory_size = 0;
 
 /* RAM shadowed by Self-Test in the XE bank seen by ANTIC, when ANTIC/CPU
    separate XE access is active. */
-static UBYTE antic_bank_under_selftest[0x800];
+static UBYTE antic_bank_under_selftest[0x800] MEMORY_COPY_ALIGN;
 
 int MEMORY_have_basic = FALSE; /* Atari BASIC image has been successfully read (Atari 800 only) */
 
@@ -728,6 +737,33 @@ static UBYTE const * builtin_cart(UBYTE portb)
 }
 
 /* Note: this function is only for XL/XE! */
+#if defined(AMIGA_FAST_BANKCOPY) && defined(__GNUC__) && defined(__mc68000__)
+/* PORTB switching copies 2-16 KB blocks on every bank change. Through libnix
+   memcpy these went to exec CopyMem, which was the single hottest code in XE
+   games such as Prince of Persia. All sizes here are multiples of 16; when
+   both pointers are longword aligned, copy 16 bytes per iteration. */
+static void bank_copy(void *dst, const void *src, size_t size)
+{
+	if ((((unsigned long) dst | (unsigned long) src | size) & 3) == 0 && (size & 15) == 0 && size) {
+		register ULONG *d = (ULONG *) dst;
+		register const ULONG *s = (const ULONG *) src;
+		register unsigned long n = size >> 4;
+		__asm__ volatile(
+			"1:\n\t"
+			"move.l (%1)+,(%0)+\n\t"
+			"move.l (%1)+,(%0)+\n\t"
+			"move.l (%1)+,(%0)+\n\t"
+			"move.l (%1)+,(%0)+\n\t"
+			"subq.l #1,%2\n\t"
+			"bne.s 1b"
+			: "+a" (d), "+a" (s), "+d" (n) : : "cc", "memory");
+	}
+	else
+		memcpy(dst, src, size);
+}
+#define memcpy(dst, src, size) bank_copy((dst), (src), (size))
+#endif
+
 void MEMORY_HandlePORTB(UBYTE byte, UBYTE oldval)
 {
 	int antic_bank = 0;
@@ -911,6 +947,9 @@ void MEMORY_HandlePORTB(UBYTE byte, UBYTE oldval)
 		}
 	}
 }
+#if defined(AMIGA_FAST_BANKCOPY) && defined(__GNUC__) && defined(__mc68000__)
+#undef memcpy
+#endif
 
 /* Mosaic banking scheme: writing to 0xffc0+<n> selects ram bank <n>, if 
  * that is past the last available bank, selects rom.  Banks are 4k, 

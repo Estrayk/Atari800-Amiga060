@@ -31,6 +31,7 @@
 #include "util.h"
 #include "ui.h"
 #include "paula.h"
+#include "pcprof.h"
 #include "antic.h"
 
 /* libnix uses this stream device only when launched from Workbench. */
@@ -99,6 +100,7 @@ static int show_counters = TRUE;
 static void *screen_memory;
 /* -profile: average milliseconds spent emulating and blitting, every 2 s. */
 static int profile;
+static int pc_profile;
 static double profile_start, profile_emulation, profile_video;
 static unsigned int profile_frames, profile_blits;
 static unsigned long profile_bytes;
@@ -336,6 +338,9 @@ void PLATFORM_PaletteUpdate(void)
 int PLATFORM_Exit(int run_monitor)
 {
     (void)run_monitor;
+    /* Atari800_Frame can exit() directly, so the CIA interrupt must be
+       removed here, before the code it points to goes away. */
+    PCPROF_Stop();
     if (window) {
         CloseWindow(window);
         window = NULL;
@@ -1108,6 +1113,7 @@ int main(int argc, char **argv)
             puts("  -window2x           Workbench window at 640x384");
             puts("  -aga                Experimental 256-colour PAL AGA video");
             puts("  -profile            Print emulation and blit times every 2 seconds");
+            puts("  -pcprof             Sample the PC and write T:Atari800.pcprof at exit");
         }
         if (strcmp(argv[i], "-nocounters") == 0)
             show_counters = FALSE;
@@ -1119,6 +1125,8 @@ int main(int argc, char **argv)
             experimental_aga = TRUE;
         else if (strcmp(argv[i], "-profile") == 0)
             profile = Atari800_profile = TRUE;
+        else if (strcmp(argv[i], "-pcprof") == 0)
+            pc_profile = TRUE;
         else if (wide || strcmp(argv[i], "-rtg320") == 0)
             requested_width = wide ? VISIBLE_WIDTH : 320;
         else
@@ -1136,6 +1144,8 @@ int main(int argc, char **argv)
         return 0;
     }
 
+    if (pc_profile && !PCPROF_Start())
+        pc_profile = FALSE;
     if (show_counters) {
         MEMORY_GetCharset(hud_charset);
         cpu_sample_start = Util_time();

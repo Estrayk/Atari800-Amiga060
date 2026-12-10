@@ -1,0 +1,123 @@
+Short:        Atari 8-bit emulator for 68060 Amigas
+Author:       David Firth, Atari800 Development Team, Estrayk (Amiga port)
+Uploader:     estrayk33.gmail.com
+Type:         misc/emu
+Version:      7.2.1.9
+Architecture: m68k-amigaos
+Requires:     AmigaOS 3.2, 68060, Picasso96 RTG or AGA
+
+Atari800 7.2.1.9 for AmigaOS
+==========================
+
+Atari800 emulates the Atari 400, 800, XL and XE computers and the
+Atari 5200 console. This port brings Atari800 7.2.1 to 68060 Amigas
+with Picasso96 RTG graphics and Paula sound. AGA video is experimental.
+
+
+Features
+--------
+
+- Atari Falcon 68k assembly 6502 core adapted for AmigaOS.
+- 320x240 RTG by default, with a centered crop. Select 384x272
+  in Display Settings for a wider view. Both modes are unscaled.
+- Four POKEY voices played through Paula AUD0-AUD3 using direct DMA.
+- CPU usage and FPS counters. In window mode they appear in the title bar.
+- Support for Atari disk images (ATR), cartridges (CAR) and
+  executables (XEX).
+- Built-in Altirra replacement firmware. Original Atari ROMs can be
+  selected under System ROM Settings if you have your own copies.
+
+Quick start
+-----------
+
+Open Atari800-RTG from its Workbench icon. From the Shell, change
+to the program directory and run:
+
+  Stack 65536
+  Atari800-RTG -xl -pal -xl-rev altirra -basic
+
+Press F1 to open the emulator menu and F10 to quit. Use Run Atari
+Program to load an XEX, Disk Management to mount an ATR, or Cartridge
+Management to load a CAR. Use Save Configuration in the main menu
+to keep your settings.
+
+Connect a joystick to the second Amiga controller port, or use
+numeric keypad 8/2/4/6 for directions and keypad 0 for fire.
+
+Frame skip
+----------
+
+On a 68060, set frame skip to 1:2 to keep the emulation running at
+full speed. Press F1, open Display Settings, select Current refresh
+rate and enter 2. The menu will show 1:2. In PAL this displays about
+25 frames per second when the emulated Atari is running at full speed.
+POKEY audio is still updated on every emulated frame.
+
+On PiStorm and Vampire systems, leave Current refresh rate at 1
+(1:1) to display every frame. From the Shell, use -refresh 2 for 1:2
+or -refresh 1 for 1:1.
+
+Video modes
+-----------
+
+RTG full screen is the default. Choose 320x240 or 384x272 under
+F1 > Display Settings > RTG resolution, or launch with -rtg320 or
+-rtg384. Full-screen RTG requires an 8-bit Picasso96 mode.
+
+On a Picasso96 Workbench screen, use -window for 320x192 or -window2x
+for 640x384 with exact pixel doubling. Icon equivalents are WINDOW=1
+and WINDOW=2. The window uses the desktop's 8-, 15-, 16-, 24- or
+32-bit pixel format. On an 8-bit desktop it shares the Workbench
+palette, which can approximate some Atari colours.
+
+For experimental AGA output, use -aga or add AGA to the icon Tool
+Types. This opens a 320x256 PAL screen at 256 colours and centres
+the 320x192 image. Window mode takes precedence if both are enabled.
+
+Use -nocounters in the Shell or NOCOUNTERS in Tool Types to hide
+the CPU and FPS counters.
+
+Workbench Tool Types
+--------------------
+
+Edit the icon's Tool Types in Workbench Information. For example:
+
+  MACHINE=XL
+  BASIC=OFF
+  RUN=DH3:Atari800/xex/yoomp_pa.xex
+
+RUN launches an Atari executable. CART inserts a cartridge at startup,
+for example CART=DH3:Atari800/car/game.car. Use full Amiga paths.
+MACHINE accepts 800, 1200XL, XL (800XL), XE (130XE), 320XE, RAMBO,
+576XE, 1088XE, XEGS and 5200. BASIC accepts ON or OFF.
+
+Credits and license
+-------------------
+
+Atari800 was originally written by David Firth and is maintained
+by the Atari800 Development Team. The AmigaOS 68060 port is by Estrayk.
+
+The Falcon assembly CPU core is credited to Karel Rous (Empty Head),
+Gerhard Janka and the Atari800 Development Team. Thanks to Petr Stehlik
+and Miro Kropacek for their work on the Falcon port, to Ron Fries for
+the POKEY sound core, to Mikael Kalms for the AGA 8-plane C2P routine,
+and to Avery Lee for the Altirra firmware and character set.
+
+Atari800 and the Amiga port are licensed under the GNU GPL, version 2
+or later. See COPYING, NOTICE.md and DOC/CREDITS in the corresponding
+source distribution for license details and full credits.
+
+Original Atari800 project
+https://github.com/atari800/atari800
+
+Changes from 7.2.1.8 to 7.2.1.9
+-----------------------------
+
+- ANTIC renders each scanline into an aligned buffer and tracks which
+  pixel spans changed. Full-screen RTG only transfers those spans to
+  the graphics card, reducing time spent updating the display.
+- Optimized some ANTIC pixel writes and sprite checks with 32-bit
+  accesses on the 68060. Cycle-exact emulation remains enabled.
+- Added the optional Shell switch -profile. It reports average
+  emulation and video times and RTG transfer counts and bytes per
+  frame about every two seconds.

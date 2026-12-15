@@ -106,6 +106,8 @@ static double profile_start, profile_emulation, profile_video;
 static unsigned int profile_frames, profile_blits;
 static unsigned long profile_bytes;
 static unsigned long profile_bank_switches;
+extern unsigned long CPU_idle_cycles_skipped; /* cpu-amiga.asm, IDLE_SKIP */
+static unsigned long profile_idle_skipped;
 #ifdef ANTIC_LINE_SKIP
 static unsigned long profile_lines_skipped;
 #endif
@@ -1194,6 +1196,9 @@ int main(int argc, char **argv)
                 printf("  XE bank switches %lu per frame (%s)\n", (MEMORY_bank_switches - profile_bank_switches) / profile_frames,
                        XEBANK_Active() ? "MMU remapped" : "copied");
                 profile_bank_switches = MEMORY_bank_switches;
+                printf("  6502 busy-wait cycles skipped %lu per frame\n",
+                       (CPU_idle_cycles_skipped - profile_idle_skipped) / profile_frames);
+                profile_idle_skipped = CPU_idle_cycles_skipped;
 #ifdef ANTIC_LINE_SKIP
                 printf("  ANTIC lines skipped (inputs unchanged) %lu per frame\n",
                        (ANTIC_lines_skipped - profile_lines_skipped) / profile_frames);

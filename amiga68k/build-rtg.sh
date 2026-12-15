@@ -47,6 +47,7 @@ fi
 platform="$root/rtg.c $root/paula.c"
 [ -f "$root/xebank.c" ] && platform="$platform $root/xebank.c"
 [ -f "$root/pcprof.c" ] && platform="$platform $root/pcprof.c"
+[ -f "$root/fastmem.c" ] && platform="$platform $root/fastmem.c"
 "$tc/m68k-amigaos-gcc" $cflags ${EXTRA_CFLAGS:-} $sources $platform \
 	"$root/cpu-amiga.o" "$root/c2p1x1_8_c5_040.o" -lm -o "$root/$output"
 echo "built $root/$output"

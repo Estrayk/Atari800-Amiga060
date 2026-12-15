@@ -343,6 +343,22 @@ static void invalidate_signatures(void)
 	memset(line_sig_valid, 0, sizeof(line_sig_valid));
 }
 
+#ifdef ANTIC_LINE_SKIP
+/* Bitmap mode lines (ANTIC modes 8-F) without players or missiles, GTIA
+   modes or artifacting are a function of the screen bytes ANTIC fetched,
+   the colours and the line geometry. draw_partial_scanline() hashes those
+   inputs for a line drawn in one piece; when the row's last line had the
+   same inputs and the row is still valid, nothing is drawn, hashed or
+   compared: the line is already in Screen_atari. */
+#define LINE_KEY_WORDS 10
+static ULONG line_key[Screen_HEIGHT][LINE_KEY_WORDS];
+static UBYTE line_key_valid[Screen_HEIGHT];
+static ULONG pending_key[LINE_KEY_WORDS];
+static int pending_key_set;
+static int line_skip;
+ULONG ANTIC_lines_skipped;
+#endif
+
 static void commit_line(void)
 {
 	const ULONG *src = line_buffer;
@@ -352,6 +368,22 @@ static void commit_line(void)
 	const int row = screen_row_index;
 	ULONG sig_mul = 0x811c9dc5, sig_rot = 0x6a09e667;
 	int i;
+
+#ifdef ANTIC_LINE_SKIP
+	if (line_skip) {
+		line_skip = 0;
+		screen_row += Screen_WIDTH / 4;
+		screen_row_index++;
+		return;
+	}
+	if (pending_key_set) {
+		memcpy(line_key[row], pending_key, sizeof(pending_key));
+		line_key_valid[row] = 1;
+		pending_key_set = 0;
+	}
+	else
+		line_key_valid[row] = 0;
+#endif
 
 	/* Two independent 32-bit hashes, paired so the 68060 can issue the
 	   multiply chain and the rotate chain in parallel. */
@@ -3541,6 +3573,47 @@ void draw_partial_scanline(int l, int r)
 	/* use this variable to alter the number of chars saved */
 	/* int l_borderpfchar=0; */
 
+#if defined(ANTIC_LINE_SKIP) && !defined(BASIC) && !defined(CURSES_BASIC)
+	if (l <= lborder_start && r >= rborder_end && anticmode >= 8 && (ANTIC_DMACTL & 3) != 0
+	    && !GTIA_pm_dirty && ANTIC_artif_mode == 0 && (GTIA_PRIOR & 0xc0) == 0
+	    && left_border_start == lborder_start && right_border_end == rborder_end
+	    && draw_antic_ptr_changed == 0) {
+		const int row = screen_row_index;
+		ULONG h1 = 0x811c9dc5, h2 = 0x6a09e667;
+		const ULONG *m;
+		int i;
+		if (need_load) {
+			antic_load();
+			need_load = FALSE;
+		}
+		m = (const ULONG *) antic_memory;
+		for (i = 0; i < (int) (sizeof(antic_memory) / 4); i++) {
+			const ULONG x = m[i];
+			h1 = (h1 ^ x) * 0x01000193;
+			h2 = ((h2 << 5) | (h2 >> 27)) + x;
+		}
+		pending_key[0] = h1;
+		pending_key[1] = h2;
+		pending_key[2] = (ULONG) draw_antic_ptr;
+		pending_key[3] = ((ULONG) anticmode << 24) | ((ULONG) md << 16) | ((ULONG) GTIA_PRIOR << 8) | (ULONG) ANTIC_margin;
+		pending_key[4] = ((ULONG) (UWORD) x_min[md] << 16) | (UWORD) ch_offset[md];
+		pending_key[5] = ((ULONG) (UWORD) chars_displayed[md] << 16) | ((ULONG) (UBYTE) left_border_chars << 8) | (UBYTE) right_border_start;
+		pending_key[6] = ((ULONG) ANTIC_cl[C_BAK] << 16) | ANTIC_cl[C_PF0];
+		pending_key[7] = ((ULONG) ANTIC_cl[C_PF1] << 16) | ANTIC_cl[C_PF2];
+		pending_key[8] = ((ULONG) ANTIC_cl[C_PF3] << 16) | ANTIC_cl[C_HI2];
+		pending_key[9] = ANTIC_cl[C_HI3];
+		if (line_key_valid[row] && line_sig_valid[row]
+		    && memcmp(line_key[row], pending_key, sizeof(pending_key)) == 0) {
+			line_skip = 1;
+			pending_key_set = 0;
+			ANTIC_lines_skipped++;
+			return;
+		}
+		pending_key_set = 1;
+	}
+	else
+		pending_key_set = 0;
+#endif
 	r_pfchar = chars_displayed[md];
 	if (md == NORMAL1 || md == SCROLL1) { /* modes 6,7,a,b,c */
 		r_pfchar *= 2;

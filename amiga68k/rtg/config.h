@@ -75,6 +75,7 @@
 /* ANTIC draws each scanline into a cache-resident buffer and commits only the
    changed span to Screen_atari, recording it for the RTG blit. */
 #define ANTIC_LINE_BUFFER 1
+#define ANTIC_LINE_SKIP 1
 /* PORTB bank and ROM switching copies by 16-byte longword blocks instead of
    libnix memcpy (exec CopyMem). */
 #define AMIGA_FAST_BANKCOPY 1

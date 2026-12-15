@@ -33,7 +33,7 @@ if ($SmokeFrames -gt 0) {
     $flags += "-DAMIGA_SMOKE_FRAMES=$SmokeFrames"
     $output += '-Test'
 }
-& "$tc\m68k-amigaos-gcc.exe" -m68060 -mcrt=nix20 -O2 -std=gnu99 "-I$root/rtg" "-I$root" "-I$src" -DFALCON_CPUASM=1 @flags @sources "$root/rtg.c" "$root/paula.c" "$root/pcprof.c" "$root/xebank.c" $cpuObject $c2pObject -lm -o "$root/$output"
+& "$tc\m68k-amigaos-gcc.exe" -m68060 -mcrt=nix20 -O2 -std=gnu99 "-I$root/rtg" "-I$root" "-I$src" -DFALCON_CPUASM=1 @flags @sources "$root/rtg.c" "$root/paula.c" "$root/pcprof.c" "$root/xebank.c" "$root/fastmem.c" $cpuObject $c2pObject -lm -o "$root/$output"
 exit $LASTEXITCODE
 
 

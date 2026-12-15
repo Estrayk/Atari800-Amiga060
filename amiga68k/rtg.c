@@ -106,6 +106,9 @@ static double profile_start, profile_emulation, profile_video;
 static unsigned int profile_frames, profile_blits;
 static unsigned long profile_bytes;
 static unsigned long profile_bank_switches;
+#ifdef ANTIC_LINE_SKIP
+static unsigned long profile_lines_skipped;
+#endif
 extern int Atari800_profile;
 extern double Atari800_profile_time[3];
 extern unsigned int Atari800_profile_count[2];
@@ -1191,6 +1194,11 @@ int main(int argc, char **argv)
                 printf("  XE bank switches %lu per frame (%s)\n", (MEMORY_bank_switches - profile_bank_switches) / profile_frames,
                        XEBANK_Active() ? "MMU remapped" : "copied");
                 profile_bank_switches = MEMORY_bank_switches;
+#ifdef ANTIC_LINE_SKIP
+                printf("  ANTIC lines skipped (inputs unchanged) %lu per frame\n",
+                       (ANTIC_lines_skipped - profile_lines_skipped) / profile_frames);
+                profile_lines_skipped = ANTIC_lines_skipped;
+#endif
                 printf("  ANTIC_Frame drawn %.2f ms (%u), skipped %.2f ms (%u); POKEY+sound %.2f ms; rest %.2f ms\n",
                        drawn ? 1000.0 * Atari800_profile_time[0] / drawn : 0.0, drawn,
                        skipped ? 1000.0 * Atari800_profile_time[1] / skipped : 0.0, skipped,

@@ -147,6 +147,8 @@ idle_cd     dc.l 0        ; cycle counter when it was last taken
 idle_delta  dc.l -1       ; cycles between the last two times
 _CPU_idle_cycles_skipped dc.l 0
 idle_ok     dc.b 0        ; loop body is side-effect free
+idle_newgo  dc.b 0        ; no branch taken yet in this CPU_GO() call
+idle_off    dc.b 0        ; branch offset of the loop
   even
   endif
 
@@ -733,7 +735,7 @@ _CPU_PutStatus:
 _CPU_GO_m68k:
   movem.l d2-d7/a2-a6,-(a7)
   ifne   IDLE_SKIP
-  clr.l  idle_pc                  ; loop verdicts last one CPU_GO() call
+  st     idle_newgo
   endif
   ifne   PC6502_SAMPLE
   st     _pcprof_in_cpu
@@ -2860,6 +2862,10 @@ SOLVE_PB:
 IDLE_CHECK:
   cmp.l  idle_pc,PC6502
   bne.s  .new
+  cmp.b  idle_off,d7              ; same branch, not another one to here
+  bne.s  .new
+  tst.b  idle_newgo
+  bne.s  .again
   move.l CD,d0
   sub.l  idle_cd,d0               ; cycles since the last time
   move.l CD,idle_cd
@@ -2869,6 +2875,7 @@ IDLE_CHECK:
   bne.w  NEXTCHANGE_WITHOUT
   tst.b  idle_ok
   beq.w  NEXTCHANGE_WITHOUT
+.skip:                            ; d0 = cycles per iteration
   tst.l  d0
   ble.w  NEXTCHANGE_WITHOUT
   ifne   NEW_CYCLE_EXACT
@@ -2885,11 +2892,28 @@ IDLE_CHECK:
   move.l CD,idle_cd
   add.l  d7,_CPU_idle_cycles_skipped
   bra.w  NEXTCHANGE_WITHOUT
+.again:
+;  The same loop as in the previous CPU_GO() call, whose cycles per iteration
+;  are in idle_delta. They can differ by a cycle from one call to another, so
+;  nothing is skipped yet: the next iteration is measured, and skipped from
+;  if it matches. The body is checked again in case it was modified.
+  sf     idle_newgo
+  move.l CD,idle_cd
+  bsr.s  idle_scan
+  bra.w  NEXTCHANGE_WITHOUT
 .new:
   move.l PC6502,idle_pc
+  move.b d7,idle_off
   move.l CD,idle_cd
   moveq  #-1,d0
   move.l d0,idle_delta
+  sf     idle_newgo
+  bsr.s  idle_scan
+  bra.w  NEXTCHANGE_WITHOUT
+
+; Sets idle_ok if the loop from PC6502 (the branch target) to the branch,
+; d7 bytes back (d7 negative), is free of side effects. Uses d0, a0, a1.
+idle_scan:
   sf     idle_ok
   move.l PC6502,a0                ; loop start (branch target)
   move.l a0,a1
@@ -2898,11 +2922,11 @@ IDLE_CHECK:
 .scan:
   cmp.l  a1,a0
   beq.s  .body_ok
-  bhi.w  NEXTCHANGE_WITHOUT
+  bhi.s  .done
   moveq  #0,d0
   move.b (a0),d0
   move.b (idle_len,pc,d0.l),d0  ; 0: not allowed, else length
-  beq.w  NEXTCHANGE_WITHOUT
+  beq.s  .done
   subq.b #2,d0
   beq.s  .two
   moveq  #0,d0                    ; absolute operand: no hardware registers
@@ -2910,14 +2934,15 @@ IDLE_CHECK:
   lsl.w  #8,d0
   move.b 1(a0),d0
   cmp.b  #isHARDWARE,(attrib_pointer,d0.l)
-  beq.w  NEXTCHANGE_WITHOUT
+  beq.s  .done
   addq.l #1,a0
 .two:
   addq.l #2,a0
   bra.s  .scan
 .body_ok:
   st     idle_ok
-  bra.w  NEXTCHANGE_WITHOUT
+.done:
+  rts
 
 ; Instruction lengths of the opcodes allowed in a skipped loop body.
 idle_len:

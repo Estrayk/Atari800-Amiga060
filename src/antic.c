@@ -3671,7 +3671,8 @@ void draw_partial_scanline(int l, int r)
 		l_pfchar = (sv_bufstart - x_min[md]) / 4;
 		left_border_chars = 0; /* don't display left border */
 	}
-	memcpy(sv_buf, scrn_ptr + sv_bufstart, sv_bufsize * sizeof(UWORD)); /* save part of screen */
+	if (sv_bufsize)
+		memcpy(sv_buf, scrn_ptr + sv_bufstart, sv_bufsize * sizeof(UWORD)); /* save part of screen */
 
 	if (r <= lborder_end) {
 		/* right_end_char = (r + 3) / 4; */
@@ -3730,7 +3731,8 @@ void draw_partial_scanline(int l, int r)
 		x_min_adj = l_pfchar * 4;
 		ch_adj = l_pfchar;
 	}
-	memcpy(sv_buf2, scrn_ptr + sv_bufstart2, sv_bufsize2 * sizeof(UWORD)); /* save part of screen */
+	if (sv_bufsize2)
+		memcpy(sv_buf2, scrn_ptr + sv_bufstart2, sv_bufsize2 * sizeof(UWORD)); /* save part of screen */
 
 	if (dont_display_playfield) {
 /* the idea here is to use draw_antic_0_ptr() to draw just the border only, since */
@@ -3750,8 +3752,10 @@ void draw_partial_scanline(int l, int r)
 			scrn_ptr + x_min[md] + x_min_adj,
 			(ULONG *) &GTIA_pm_scanline[x_min[md] + x_min_adj]);
 	}
-	memcpy(scrn_ptr + sv_bufstart2, sv_buf2, sv_bufsize2 * sizeof(UWORD)); /* restore screen */
-	memcpy(scrn_ptr + sv_bufstart, sv_buf, sv_bufsize * sizeof(UWORD)); /* restore screen */
+	if (sv_bufsize2)
+		memcpy(scrn_ptr + sv_bufstart2, sv_buf2, sv_bufsize2 * sizeof(UWORD)); /* restore screen */
+	if (sv_bufsize)
+		memcpy(scrn_ptr + sv_bufstart, sv_buf, sv_bufsize * sizeof(UWORD)); /* restore screen */
 
 	/* restore border global variables */
 	left_border_chars=lborder_chars;

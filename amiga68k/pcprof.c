@@ -261,10 +261,16 @@ void PCPROF_Stop(void)
         fclose(out);
         /* Atari memory as the CPU sees it now, to disassemble hot 6502 code. */
         BPTR file = Open("T:Atari800.mem", MODE_NEWFILE);
-        if (file) {
-            Write(file, MEMORY_mem, 65536);
-            Close(file);
+        /* Write a copy: MEMORY_mem's window may be mapped by MMU indirect
+           descriptors, which must not be the buffer of Os I/O. */
+        UBYTE *copy = AllocVec(65536, MEMF_ANY);
+        if (file && copy) {
+            memcpy(copy, MEMORY_mem, 65536);
+            Write(file, copy, 65536);
         }
+        if (file)
+            Close(file);
+        FreeVec(copy);
         printf("PC profile: %lu samples written to T:Atari800.pcprof\n", samples);
     }
     for (unsigned int h = 0; h < hunk_count; ++h)

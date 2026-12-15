@@ -460,7 +460,17 @@ void MEMORY_StateSave(UBYTE SaveVerbose)
 	temp = MEMORY_ram_size > 64 ? 64 : MEMORY_ram_size;
 	StateSav_SaveINT(&temp, 1);
 	STATESAV_TAG(base_ram);
+#ifdef MEMORY_BANK_REMAP
+	{
+		/* see MEMORY_StateRead: no Os I/O on MMU indirect pages */
+		UBYTE *copy = (UBYTE *) Util_malloc(65536);
+		memcpy(copy, MEMORY_mem, 65536);
+		StateSav_SaveUBYTE(copy, 65536);
+		free(copy);
+	}
+#else
 	StateSav_SaveUBYTE(&MEMORY_mem[0], 65536);
+#endif
 	STATESAV_TAG(base_ram_attrib);
 #ifndef PAGED_ATTRIB
 	StateSav_SaveUBYTE(&MEMORY_attrib[0], 65536);
@@ -583,7 +593,19 @@ void MEMORY_StateRead(UBYTE SaveVerbose, UBYTE StateVersion)
 	if (remap_active)
 		remap_detach(0);
 #endif
+#ifdef MEMORY_BANK_REMAP
+	{
+		/* MEMORY_mem's window may be mapped by MMU indirect descriptors,
+		   which must not be the buffer of Os I/O (mmu.library manual,
+		   5.3): read into a copy. */
+		UBYTE *copy = (UBYTE *) Util_malloc(65536);
+		StateSav_ReadUBYTE(copy, 65536);
+		memcpy(MEMORY_mem, copy, 65536);
+		free(copy);
+	}
+#else
 	StateSav_ReadUBYTE(&MEMORY_mem[0], 65536);
+#endif
 #ifndef PAGED_ATTRIB
 	StateSav_ReadUBYTE(&MEMORY_attrib[0], 65536);
 #else

@@ -36,6 +36,7 @@
 #include "gtia.h"
 #include "log.h"
 #include "memory.h"
+#include "platform.h"
 #include "pbi.h"
 #include "pia.h"
 #include "pokey.h"
@@ -53,7 +54,14 @@
 #define MEMORY_COPY_ALIGN
 #endif
 
+#ifdef MEMORY_BANK_REMAP
+/* The platform may move this to page-aligned memory (PLATFORM_Initialise),
+   so that the 0x4000-0x7fff window can be remapped by the MMU. */
+static UBYTE memory_storage[65536 + 2] MEMORY_COPY_ALIGN;
+UBYTE *MEMORY_mem = memory_storage;
+#else
 UBYTE MEMORY_mem[65536 + 2] MEMORY_COPY_ALIGN;
+#endif
 
 int MEMORY_ram_size = 64;
 
@@ -160,6 +168,65 @@ static void alloc_mosaic_memory(void){
 	}
 }
 
+#ifdef MEMORY_BANK_REMAP
+/* XE bank switching by remapping the 0x4000-0x7fff window onto the bank's
+   storage in atarixe_memory (PLATFORM_BankRemap) instead of copying 32 KB on
+   every switch. remap_bank is the bank the window shows; -1 means the window
+   has its own pages, holding the data of bank identity_owner, as in the
+   copying scheme. */
+static int remap_active = FALSE;
+static int remap_bank = -1;
+static int identity_owner = 0;
+
+static void remap_to(int bank)
+{
+	if (remap_bank == bank)
+		return;
+	if (remap_bank < 0)
+		/* the window's own pages hold identity_owner's data: save it */
+		memcpy(atarixe_memory + (identity_owner << 14), MEMORY_mem + 0x4000, 0x4000);
+	PLATFORM_BankRemap(bank);
+	remap_bank = bank;
+}
+
+/* Back to the window's own pages without saving or loading data. */
+static void remap_detach(int owner)
+{
+	if (remap_bank >= 0)
+		PLATFORM_BankRemap(-1);
+	remap_bank = -1;
+	identity_owner = owner;
+}
+
+static void remap_stop(void)
+{
+	if (!remap_active)
+		return;
+	if (remap_bank >= 0) {
+		int bank = remap_bank;
+		PLATFORM_BankRemap(-1);
+		memcpy(MEMORY_mem + 0x4000, atarixe_memory + (bank << 14), 0x4000);
+		identity_owner = bank;
+	}
+	remap_bank = -1;
+	PLATFORM_BankRemapStop();
+	remap_active = FALSE;
+}
+
+static void remap_start(int owner)
+{
+	remap_bank = -1;
+	identity_owner = owner;
+	remap_active = PLATFORM_BankRemapStart(MEMORY_mem + 0x4000, atarixe_memory,
+	                                       atarixe_memory_size >> 14);
+}
+
+void MEMORY_BankRemapExit(void)
+{
+	remap_stop();
+}
+#endif /* MEMORY_BANK_REMAP */
+
 static void AllocXEMemory(void)
 {
 	if (MEMORY_ram_size > 64) {
@@ -167,16 +234,37 @@ static void AllocXEMemory(void)
 		/* count number of 16 KB banks, add 1 for saving base memory 0x4000-0x7fff */
 		ULONG size = (1 + (MEMORY_ram_size - 64) / 16) * 16384;
 		if (size != atarixe_memory_size) {
+#ifdef MEMORY_BANK_REMAP
+			remap_stop();
+			if (atarixe_memory != NULL)
+				PLATFORM_FreeBankMemory(atarixe_memory, atarixe_memory_size);
+			atarixe_memory = PLATFORM_AllocBankMemory(size);
+			atarixe_memory_size = size;
+			memset(atarixe_memory, 0, size);
+			remap_start(0);
+#else
 			if (atarixe_memory != NULL)
 				free(atarixe_memory);
 			atarixe_memory = (UBYTE *) Util_malloc(size);
 			atarixe_memory_size = size;
 			memset(atarixe_memory, 0, size);
+#endif
 		}
+#ifdef MEMORY_BANK_REMAP
+		else if (remap_active)
+			/* machine (re)initialised or state loaded: the window gets its
+			   own pages again, as the copying scheme leaves it */
+			remap_detach(0);
+#endif
 	}
 	/* atarixe_memory not needed, free it */
 	else if (atarixe_memory != NULL) {
+#ifdef MEMORY_BANK_REMAP
+		remap_stop();
+		PLATFORM_FreeBankMemory(atarixe_memory, atarixe_memory_size);
+#else
 		free(atarixe_memory);
+#endif
 		atarixe_memory = NULL;
 		atarixe_memory_size = 0;
 	}
@@ -489,6 +577,12 @@ void MEMORY_StateRead(UBYTE SaveVerbose, UBYTE StateVersion)
 	if (StateVersion >= 7)
 		/* Read amount of base RAM in kilobytes. */
 		StateSav_ReadINT(&base_ram_kb, 1);
+#ifdef MEMORY_BANK_REMAP
+	/* The saved window belongs to the saved CPU bank, as in the copying
+	   scheme: read it into the window's own pages. */
+	if (remap_active)
+		remap_detach(0);
+#endif
 	StateSav_ReadUBYTE(&MEMORY_mem[0], 65536);
 #ifndef PAGED_ATTRIB
 	StateSav_ReadUBYTE(&MEMORY_attrib[0], 65536);
@@ -764,6 +858,9 @@ static void bank_copy(void *dst, const void *src, size_t size)
 #define memcpy(dst, src, size) bank_copy((dst), (src), (size))
 #endif
 
+/* CPU bank changes since start, for profiling. */
+ULONG MEMORY_bank_switches = 0;
+
 void MEMORY_HandlePORTB(UBYTE byte, UBYTE oldval)
 {
 	int antic_bank = 0;
@@ -829,8 +926,19 @@ void MEMORY_HandlePORTB(UBYTE byte, UBYTE oldval)
 			MEMORY_selftest_enabled = FALSE;
 		}
 		if (cpu_bank != new_cpu_bank) {
-			memcpy(atarixe_memory + (cpu_bank << 14), MEMORY_mem + 0x4000, 0x4000);
-			memcpy(MEMORY_mem + 0x4000, atarixe_memory + (new_cpu_bank << 14), 0x4000);
+			++MEMORY_bank_switches;
+#ifdef MEMORY_BANK_REMAP
+			if (remap_active) {
+				if (remap_bank < 0)
+					identity_owner = cpu_bank;
+				remap_to(new_cpu_bank);
+			}
+			else
+#endif
+			{
+				memcpy(atarixe_memory + (cpu_bank << 14), MEMORY_mem + 0x4000, 0x4000);
+				memcpy(MEMORY_mem + 0x4000, atarixe_memory + (new_cpu_bank << 14), 0x4000);
+			}
 		}
 
 		if (MEMORY_ram_size == 128 || MEMORY_ram_size == MEMORY_RAM_320_COMPY_SHOP)

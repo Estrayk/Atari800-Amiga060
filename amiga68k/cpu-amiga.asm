@@ -42,6 +42,10 @@ CRASH_MENU equ 0        ; enable crash menu output
 NEW_CYCLE_EXACT equ 0   ; set to 1 to use the new cycle exact CPU emulation
   endif
 
+  ifnd MEMORY_MEM_POINTER
+MEMORY_MEM_POINTER equ 0  ; set to 1 when C declares UBYTE *MEMORY_mem
+  endif
+
   ifnd PC6502_SAMPLE
 PC6502_SAMPLE equ 0     ; set to 1 to publish the 6502 PC for the -pcprof sampler
   endif
@@ -715,7 +719,11 @@ _CPU_GO_m68k:
   st     _pcprof_in_cpu
   endif
   move.l _ANTIC_xpos,CD
+  ifne   MEMORY_MEM_POINTER
+  move.l _MEMORY_mem,memory_pointer ; MEMORY_mem is a pointer (MEMORY_BANK_REMAP)
+  else
   lea    _MEMORY_mem,memory_pointer
+  endif
   UPDATE_LOCAL_REGS
   ConvertRegP_STATUS d0
   lea    _MEMORY_attrib,attrib_pointer

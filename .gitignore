@@ -1,2 +1,5 @@
 /amiga68k/*.o
 /amiga68k/Atari800-RTG-Test
+amiga68k/A8-*
+amiga68k/*.o
+amiga68k/*.sym

@@ -32,6 +32,7 @@
 #include "ui.h"
 #include "paula.h"
 #include "pcprof.h"
+#include "xebank.h"
 #include "antic.h"
 
 /* libnix uses this stream device only when launched from Workbench. */
@@ -104,6 +105,7 @@ static int pc_profile;
 static double profile_start, profile_emulation, profile_video;
 static unsigned int profile_frames, profile_blits;
 static unsigned long profile_bytes;
+static unsigned long profile_bank_switches;
 extern int Atari800_profile;
 extern double Atari800_profile_time[3];
 extern unsigned int Atari800_profile_count[2];
@@ -341,6 +343,7 @@ int PLATFORM_Exit(int run_monitor)
     /* Atari800_Frame can exit() directly, so the CIA interrupt must be
        removed here, before the code it points to goes away. */
     PCPROF_Stop();
+    XEBANK_Exit();
     if (window) {
         CloseWindow(window);
         window = NULL;
@@ -549,6 +552,10 @@ int PLATFORM_Initialise(int *argc, char *argv[])
 {
     (void)argc;
     (void)argv;
+
+    /* Moves MEMORY_mem to page-aligned memory for MMU bank switching. */
+    if (XEBANK_Initialise())
+        atexit(XEBANK_Free);
 
     if (!Screen_atari) {
         screen_memory = AllocVec(Screen_HEIGHT * Screen_WIDTH + 15, MEMF_ANY | MEMF_CLEAR);
@@ -1181,6 +1188,9 @@ int main(int argc, char **argv)
                        profile_frames, 1000.0 * profile_emulation / profile_frames,
                        1000.0 * profile_video / profile_frames,
                        profile_blits / profile_frames, profile_bytes / profile_frames);
+                printf("  XE bank switches %lu per frame (%s)\n", (MEMORY_bank_switches - profile_bank_switches) / profile_frames,
+                       XEBANK_Active() ? "MMU remapped" : "copied");
+                profile_bank_switches = MEMORY_bank_switches;
                 printf("  ANTIC_Frame drawn %.2f ms (%u), skipped %.2f ms (%u); POKEY+sound %.2f ms; rest %.2f ms\n",
                        drawn ? 1000.0 * Atari800_profile_time[0] / drawn : 0.0, drawn,
                        skipped ? 1000.0 * Atari800_profile_time[1] / skipped : 0.0, skipped,

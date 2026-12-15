@@ -38,6 +38,49 @@ static struct Library *MMUBase;
 static void *context;
 static unsigned long page_size;
 
+
+#ifdef XEBANK_DIAG
+/* Diagnostic log written straight to disk with dos.library, closed and
+   reopened every few lines so that it survives a crash or reboot. */
+#include <dos/dos.h>
+#include <proto/dos.h>
+#include <stdarg.h>
+#define DIAG_FILE "DH3:Atari800/claude/xediag.txt"
+static BPTR diag_fh;
+static unsigned long diag_lines;
+void XEBANK_Diag(const char *fmt, ...)
+{
+	char line[200];
+	va_list ap;
+	if (diag_lines > 400000)
+		return;
+	if (diag_fh == 0) {
+		diag_fh = Open(DIAG_FILE, diag_lines ? MODE_OLDFILE : MODE_NEWFILE);
+		if (diag_fh == 0)
+			return;
+		Seek(diag_fh, 0, OFFSET_END);
+	}
+	va_start(ap, fmt);
+	vsnprintf(line, sizeof(line), fmt, ap);
+	va_end(ap);
+	Write(diag_fh, line, strlen(line));
+	if (++diag_lines % 64 == 0) {
+		Close(diag_fh);
+		diag_fh = 0;
+	}
+}
+void XEBANK_DiagClose(void)
+{
+	if (diag_fh) {
+		Close(diag_fh);
+		diag_fh = 0;
+	}
+}
+#define DIAG(...) XEBANK_Diag(__VA_ARGS__)
+#else
+#define DIAG(...) ((void) 0)
+#endif
+
 /* mmu.library calls (offsets from mmu_lib.fd). */
 static void *mmu_CurrentContext(struct Task *task)
 {
@@ -135,6 +178,15 @@ static unsigned long mmu_BuildIndirect(void *ctx, unsigned long address, unsigne
 	return d0;
 }
 
+static void mmu_SetIndirect(unsigned long *destination, unsigned long logical, unsigned long descriptor)
+{
+	register unsigned long d0 __asm("d0") = descriptor;
+	register unsigned long *a0 __asm("a0") = destination;
+	register unsigned long a1 __asm("a1") = logical;
+	register struct Library *a6 __asm("a6") = MMUBase;
+	__asm volatile("jsr -342(a6)" : "+r"(d0), "+r"(a0), "+r"(a1) : "r"(a6) : "d1", "cc", "memory");
+}
+
 static void mmu_SetIndirectArray(unsigned long *destination, const unsigned long *descriptors, unsigned long number)
 {
 	register unsigned long d0 __asm("d0") = number;
@@ -176,11 +228,14 @@ static unsigned long align_for_banks = 16;
 static int active;
 static unsigned long pages;        /* MMU pages per 16 KB */
 static unsigned long *descriptors; /* the pages' hardware descriptors, logical */
+static void *descriptors_raw;      /* AllocMem()ed block holding them */
+static UBYTE *window_logical;
 static unsigned long *descriptors_phys;
 static unsigned long descriptors_size;
 static unsigned long *values;      /* (1 + banks) * pages precomputed descriptors */
 static unsigned long values_size;
 static void *saved_mapping;
+static int active_banks;
 
 int XEBANK_Initialise(void)
 {
@@ -208,6 +263,7 @@ int XEBANK_Initialise(void)
 	}
 	memcpy(mem, MEMORY_mem, 65536 + 2);
 	MEMORY_mem = mem;
+	DIAG("init page %lu MEMORY_mem %p raw %p size %lu\n", page_size, mem, mem_block.raw, mem_block.size);
 	align_for_banks = page_size;
 	return TRUE;
 }
@@ -222,6 +278,9 @@ void XEBANK_Exit(void)
 void XEBANK_Free(void)
 {
 	MEMORY_BankRemapExit();
+#ifdef XEBANK_DIAG
+	XEBANK_DiagClose();
+#endif
 	free_block(&bank_block);
 	if (mem_block.raw) {
 		free_block(&mem_block);
@@ -235,6 +294,7 @@ void XEBANK_Free(void)
 UBYTE *PLATFORM_AllocBankMemory(ULONG size)
 {
 	UBYTE *banks;
+	DIAG("AllocBankMemory %lu\n", size);
 	free_block(&bank_block);
 	banks = alloc_aligned(&bank_block, size, align_for_banks);
 	if (banks == NULL) {
@@ -249,6 +309,7 @@ void PLATFORM_FreeBankMemory(UBYTE *memory, ULONG size)
 {
 	(void) memory;
 	(void) size;
+	DIAG("FreeBankMemory %p %lu\n", memory, size);
 	free_block(&bank_block);
 }
 
@@ -265,13 +326,43 @@ static unsigned long descriptor_for(unsigned long logical)
 
 static void release_tables(void)
 {
-	if (descriptors)
-		FreeMem(descriptors, descriptors_size);
+	if (descriptors_raw)
+		FreeMem(descriptors_raw, descriptors_size);
+	descriptors_raw = NULL;
 	if (values)
 		FreeMem(values, values_size);
 	descriptors = NULL;
 	values = NULL;
 }
+
+/* Puts the window's pages' descriptors in place. */
+static void install(const unsigned long *v)
+{
+#ifdef XEBANK_SINGLE
+	unsigned long i;
+	for (i = 0; i < pages; i++)
+		mmu_SetIndirect(descriptors_phys + i, (unsigned long) window_logical + i * page_size, v[i]);
+#else
+	mmu_SetIndirectArray(descriptors_phys, v, pages);
+#endif
+}
+
+#ifdef XEBANK_STARTLOG
+#include <dos/dos.h>
+#include <proto/dos.h>
+static void start_log(UBYTE *window, UBYTE *banks, int num_banks)
+{
+	char line[300];
+	BPTR fh = Open("DH3:Atari800/claude/xestart.txt", MODE_NEWFILE);
+	if (fh) {
+		snprintf(line, sizeof(line), "window %p banks %p num %d page %lu pages %lu raw %p desc %p phys %p values %p v0 %08lx v1 %08lx\n",
+		         window, banks, num_banks, page_size, pages, descriptors_raw, descriptors, descriptors_phys, values,
+		         values[0], values[pages]);
+		Write(fh, line, strlen(line));
+		Close(fh);
+	}
+}
+#endif
 
 int PLATFORM_BankRemapStart(UBYTE *window, UBYTE *banks, int num_banks)
 {
@@ -280,13 +371,22 @@ int PLATFORM_BankRemapStart(UBYTE *window, UBYTE *banks, int num_banks)
 	int bank;
 	int ok = TRUE;
 
+	DIAG("BankRemapStart window %p banks %p num %d active %d\n", window, banks, num_banks, active);
 	if (MMUBase == NULL || active)
 		return FALSE;
 	pages = 0x4000 / page_size;
 
-	/* Descriptor slots, longword aligned, in a 16-byte line */
-	descriptors_size = pages * sizeof(unsigned long) + 16;
-	descriptors = AllocMem(descriptors_size, MEMF_PUBLIC | MEMF_CLEAR);
+	/* Descriptor slots in cache lines of their own: 16-byte aligned, and
+	   nothing else of ours or anyone's shares their lines. The block is
+	   cleared and pushed out of the data cache before the library writes
+	   the descriptors, so no stale dirty line can be written back over
+	   them later. */
+	descriptors_size = ((pages * sizeof(unsigned long) + 15) & ~15UL) + 32;
+	descriptors_raw = AllocMem(descriptors_size, MEMF_PUBLIC | MEMF_CLEAR);
+	descriptors = descriptors_raw ?
+		(unsigned long *) (((unsigned long) descriptors_raw + 15) & ~15UL) : NULL;
+	if (descriptors_raw)
+		CacheClearE(descriptors_raw, descriptors_size, CACRF_ClearD);
 	values_size = (1 + num_banks) * pages * sizeof(unsigned long);
 	values = AllocMem(values_size, MEMF_PUBLIC | MEMF_CLEAR);
 	if (descriptors == NULL || values == NULL) {
@@ -315,13 +415,17 @@ int PLATFORM_BankRemapStart(UBYTE *window, UBYTE *banks, int num_banks)
 	}
 
 	mmu_LockMMUContext(context);
+	/* Backup of the memory map, only to undo the SetProperties() calls
+	   below if one of them or RebuildTree() fails: SetPropertyList()
+	   cannot undo anything once RebuildTree() has succeeded. */
 	saved_mapping = mmu_GetMapping(context);
 	if (saved_mapping == NULL) {
 		mmu_UnlockMMUContext(context);
 		release_tables();
 		return FALSE;
 	}
-	mmu_SetIndirectArray(descriptors_phys, values, pages);
+	window_logical = window;
+	install(values);
 	for (i = 0; i < pages && ok; i++) {
 		struct TagItem tags[2];
 		tags[0].ti_Tag = MAPTAG_DESCRIPTOR;
@@ -333,11 +437,12 @@ int PLATFORM_BankRemapStart(UBYTE *window, UBYTE *banks, int num_banks)
 	}
 	if (ok)
 		ok = mmu_RebuildTree(context);
-	if (!ok) {
+	if (!ok)
 		mmu_SetPropertyList(context, saved_mapping);
+	mmu_ReleaseMapping(context, saved_mapping);
+	saved_mapping = NULL;
+	if (!ok) {
 		mmu_RebuildTree(context);
-		mmu_ReleaseMapping(context, saved_mapping);
-		saved_mapping = NULL;
 		mmu_UnlockMMUContext(context);
 		release_tables();
 		Log_print("XE banks: MMU setup failed, banks are copied");
@@ -345,27 +450,53 @@ int PLATFORM_BankRemapStart(UBYTE *window, UBYTE *banks, int num_banks)
 	}
 	mmu_UnlockMMUContext(context);
 	active = TRUE;
+	active_banks = num_banks;
+#ifdef XEBANK_STARTLOG
+	start_log(window, banks, num_banks);
+#endif
+	DIAG("start window %p banks %p num %d page %lu pages %lu desc %p phys %p values %p\n",
+	     window, banks, num_banks, page_size, pages, descriptors, descriptors_phys, values);
+	for (i = 0; i < (1 + num_banks) * pages; i++)
+		DIAG(" v[%lu]=%08lx\n", i, values[i]);
 	return TRUE;
 }
 
 void PLATFORM_BankRemap(int bank)
 {
+	DIAG("remap %d\n", bank);
+	if (bank < -1 || bank >= active_banks) {
+		DIAG("BAD BANK %d (banks %d)\n", bank, active_banks);
+		return;
+	}
 	if (active)
-		mmu_SetIndirectArray(descriptors_phys, values + (1 + bank) * pages, pages);
+		install(values + (1 + bank) * pages);
 }
 
 void PLATFORM_BankRemapStop(void)
 {
+	struct TagItem done[1];
+	unsigned long i;
+	DIAG("BankRemapStop active %d\n", active);
 	if (!active)
 		return;
+	/* As mmu.library's IndirectTest: the window's own pages back in the
+	   descriptors, then the pages made ordinary again with SetProperties()
+	   and RebuildTree(), before the descriptors' memory is freed. */
+	done[0].ti_Tag = TAG_DONE;
+	done[0].ti_Data = 0;
 	mmu_LockMMUContext(context);
-	mmu_SetPropertyList(context, saved_mapping);
-	mmu_RebuildTree(context);
-	mmu_ReleaseMapping(context, saved_mapping);
+	install(values);
+	for (i = 0; i < pages; i++)
+		if (!mmu_SetPropertiesA(context, 0, MAPP_INDIRECT,
+		                        (unsigned long) window_logical + i * page_size, page_size, done))
+			Log_print("XE banks: SetProperties failed restoring page %lu", i);
+	if (!mmu_RebuildTree(context))
+		Log_print("XE banks: RebuildTree failed restoring the MMU table");
 	mmu_UnlockMMUContext(context);
-	saved_mapping = NULL;
 	release_tables();
 	active = FALSE;
+	active_banks = 0;
+	DIAG("stopped\n");
 }
 
 int XEBANK_Active(void)

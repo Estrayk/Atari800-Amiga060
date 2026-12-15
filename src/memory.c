@@ -168,6 +168,9 @@ static void alloc_mosaic_memory(void){
 	}
 }
 
+#ifdef XEBANK_DIAG
+extern void XEBANK_Diag(const char *fmt, ...);
+#endif
 #ifdef MEMORY_BANK_REMAP
 /* XE bank switching by remapping the 0x4000-0x7fff window onto the bank's
    storage in atarixe_memory (PLATFORM_BankRemap) instead of copying 32 KB on
@@ -229,6 +232,9 @@ void MEMORY_BankRemapExit(void)
 
 static void AllocXEMemory(void)
 {
+#ifdef XEBANK_DIAG
+	XEBANK_Diag("AllocXEMemory ram %d size %lu active %d rb %d\n", MEMORY_ram_size, (unsigned long) atarixe_memory_size, remap_active, remap_bank);
+#endif
 	if (MEMORY_ram_size > 64) {
 		/* don't count 64 KB of base memory */
 		/* count number of 16 KB banks, add 1 for saving base memory 0x4000-0x7fff */
@@ -886,6 +892,10 @@ ULONG MEMORY_bank_switches = 0;
 void MEMORY_HandlePORTB(UBYTE byte, UBYTE oldval)
 {
 	int antic_bank = 0;
+#ifdef XEBANK_DIAG
+	XEBANK_Diag("portb %02x old %02x xe %d st %d rb %d io %d axe %p\n", byte, oldval, MEMORY_xe_bank,
+	            MEMORY_selftest_enabled, remap_bank, identity_owner, ANTIC_xe_ptr);
+#endif
 	int mapram_selected = FALSE;
 	int new_mapram_selected = FALSE;
 

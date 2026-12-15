@@ -1456,8 +1456,14 @@ unsigned int Atari800_profile_count[2];
 #define PROFILE_END(var, slot)
 #endif
 
+#ifdef XEBANK_DIAG
+extern void XEBANK_Diag(const char *fmt, ...);
+#endif
 void Atari800_Frame(void)
 {
+#ifdef XEBANK_DIAG
+	XEBANK_Diag("frame %d\n", Atari800_nframes);
+#endif
 #ifndef BASIC
 	static int refresh_counter = 0;
 

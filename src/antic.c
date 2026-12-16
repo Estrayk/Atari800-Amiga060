@@ -2059,8 +2059,25 @@ static void draw_antic_4(int nchars, const UBYTE *antic_memptr, UWORD *ptr, cons
 		if (IS_ZERO_ULONG(t_pm_scanline_ptr)) {
 #if defined(WORDS_UNALIGNED_OK) && !defined(DIRTYRECT)
 			const ULONG *nib = nibble + ((screendata >> 3) & 0x10);
-			WRITE_VIDEO_LONG_UNALIGNED((ULONG *) ptr, nib[chdata >> 4]);
-			WRITE_VIDEO_LONG_UNALIGNED(((ULONG *) ptr) + 1, nib[chdata & 0x0f]);
+			const ULONG a = nib[chdata >> 4], b = nib[chdata & 0x0f];
+			if (((ULONG) ptr & 2) == 0) {
+				WRITE_VIDEO_LONG_UNALIGNED((ULONG *) ptr, a);
+				WRITE_VIDEO_LONG_UNALIGNED(((ULONG *) ptr) + 1, b);
+			}
+			else {
+				/* a misaligned long write costs the 68060 more than two words */
+#ifdef WORDS_BIGENDIAN
+				WRITE_VIDEO(ptr, (UWORD) (a >> 16));
+				WRITE_VIDEO(ptr + 1, (UWORD) a);
+				WRITE_VIDEO(ptr + 2, (UWORD) (b >> 16));
+				WRITE_VIDEO(ptr + 3, (UWORD) b);
+#else
+				WRITE_VIDEO(ptr, (UWORD) a);
+				WRITE_VIDEO(ptr + 1, (UWORD) (a >> 16));
+				WRITE_VIDEO(ptr + 2, (UWORD) b);
+				WRITE_VIDEO(ptr + 3, (UWORD) (b >> 16));
+#endif
+			}
 			ptr += 4;
 			(void) lookup;
 #else
@@ -2467,8 +2484,25 @@ static void draw_antic_e(int nchars, const UBYTE *antic_memptr, UWORD *ptr, cons
 		UBYTE screendata = *antic_memptr++;
 		if (IS_ZERO_ULONG(t_pm_scanline_ptr)) {
 #if defined(WORDS_UNALIGNED_OK) && !defined(DIRTYRECT)
-			WRITE_VIDEO_LONG_UNALIGNED((ULONG *) ptr, nibble[screendata >> 4]);
-			WRITE_VIDEO_LONG_UNALIGNED(((ULONG *) ptr) + 1, nibble[screendata & 0x0f]);
+			const ULONG a = nibble[screendata >> 4], b = nibble[screendata & 0x0f];
+			if (((ULONG) ptr & 2) == 0) {
+				WRITE_VIDEO_LONG_UNALIGNED((ULONG *) ptr, a);
+				WRITE_VIDEO_LONG_UNALIGNED(((ULONG *) ptr) + 1, b);
+			}
+			else {
+				/* a misaligned long write costs the 68060 more than two words */
+#ifdef WORDS_BIGENDIAN
+				WRITE_VIDEO(ptr, (UWORD) (a >> 16));
+				WRITE_VIDEO(ptr + 1, (UWORD) a);
+				WRITE_VIDEO(ptr + 2, (UWORD) (b >> 16));
+				WRITE_VIDEO(ptr + 3, (UWORD) b);
+#else
+				WRITE_VIDEO(ptr, (UWORD) a);
+				WRITE_VIDEO(ptr + 1, (UWORD) (a >> 16));
+				WRITE_VIDEO(ptr + 2, (UWORD) b);
+				WRITE_VIDEO(ptr + 3, (UWORD) (b >> 16));
+#endif
+			}
 			ptr += 4;
 #else
 			if (screendata) {

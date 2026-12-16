@@ -908,29 +908,10 @@ static void pokeysnd_process_8(void *sndbuffer, int sndn)
 			   only the CHAN events.  I have to keep track of the change,
 			   though. */
 
-#ifdef AMIGA_PAULA
-            /* Folding base 16/32 computes modulo 15/31 without division.
-               A sample event limits event_min to less than 128 clocks. */
-            P4 += event_min;
-            P4 = (P4 & 15) + (P4 >> 4);
-            if (P4 >= 15)
-                P4 -= 15;
-            P5 += event_min;
-            P5 = (P5 & 31) + (P5 >> 5);
-            if (P5 >= 31)
-                P5 -= 31;
-            P9 += event_min;
-            if (P9 >= POKEY_POLY9_SIZE)
-                P9 -= POKEY_POLY9_SIZE;
-            P17 += event_min;
-            if (P17 >= POKEY_POLY17_SIZE)
-                P17 -= POKEY_POLY17_SIZE;
-#else
-            P4 = (P4 + event_min) % POKEY_POLY4_SIZE;
-            P5 = (P5 + event_min) % POKEY_POLY5_SIZE;
-            P9 = (P9 + event_min) % POKEY_POLY9_SIZE;
+			P4 = (P4 + event_min) % POKEY_POLY4_SIZE;
+			P5 = (P5 + event_min) % POKEY_POLY5_SIZE;
+			P9 = (P9 + event_min) % POKEY_POLY9_SIZE;
 			P17 = (P17 + event_min) % POKEY_POLY17_SIZE;
-#endif
 
 			/* adjust channel counter */
 			Div_n_cnt[next_event] += Div_n_max[next_event];

@@ -628,6 +628,9 @@ static void Update_pokey_sound_rf(UWORD addr, UBYTE val, UBYTE chip,
 /*                                                                           */
 /*****************************************************************************/
 
+#ifdef AMIGA_PAULA
+ULONG POKEYSND_batched_events;
+#endif
 static void pokeysnd_process_8(void *sndbuffer, int sndn)
 {
 	register UBYTE *buffer = (UBYTE *) sndbuffer;
@@ -771,6 +774,108 @@ static void pokeysnd_process_8(void *sndbuffer, int sndn)
 			count++;
 		} while (count < Num_pokeys);
 
+#ifdef AMIGA_PAULA
+		/* A channel can fire many times between two output samples: a high
+		   tone, noise from a fast polynomial counter, or a volume-only channel
+		   (sampled sound) still counting at up to 1.79 MHz, each costing one
+		   pass of this loop per count. When it is the only channel that fires
+		   before the next sample, all its events up to there are taken at
+		   once, leaving the output and every counter exactly as one event
+		   after another would: a pure tone toggles once per event that passes
+		   the poly5 gate; any other mode copies the polynomial bit at each
+		   such event, so only the last one counts; a volume-only channel does
+		   not change; the high-pass filter it may clock clears its channel. */
+		if (next_event != POKEY_SAMPLE && Num_pokeys == 1) {
+			const ULONG sample_at = Samp_n_cnt[1] >> 8;
+			const ULONG period = Div_n_max[next_event];
+			if (period != 0 && event_min + period <= sample_at) {
+				int ch;
+				int alone = TRUE;
+				for (ch = 0; ch < 4; ch++)
+					if (ch != next_event && Div_n_cnt[ch] <= sample_at)
+						alone = FALSE;
+				if (alone) {
+					const ULONG k = (sample_at - event_min) / period + 1;
+					const ULONG elapsed = event_min + (k - 1) * period;
+					const UBYTE c = POKEY_AUDC[next_event];
+					int out = Outvol[next_event];
+					if (!(c & POKEY_VOL_ONLY)) {
+						ULONG i = k;
+						/* event i (0..k-1) sees the counters moved by event_min + i * period */
+						if (c & POKEY_NOTPOLY5) {
+							if (c & POKEY_PURETONE)
+								out ^= (int) (k & 1);
+							else
+								i = 0; /* the last event decides */
+						}
+						else if (c & POKEY_PURETONE) {
+							ULONG p5 = (P5 + event_min) % POKEY_POLY5_SIZE;
+							const ULONG step = period % POKEY_POLY5_SIZE;
+							ULONG n;
+							for (n = 0; n < k; n++) {
+								out ^= bit5[p5];
+								p5 += step;
+								if (p5 >= POKEY_POLY5_SIZE)
+									p5 -= POKEY_POLY5_SIZE;
+							}
+						}
+						else {
+							/* the last event that passes the poly5 gate decides */
+							const ULONG step = period % POKEY_POLY5_SIZE;
+							ULONG p5 = (P5 + elapsed) % POKEY_POLY5_SIZE;
+							for (i = k; i > 0; i--) {
+								if (bit5[p5])
+									break;
+								p5 = p5 >= step ? p5 - step : p5 + POKEY_POLY5_SIZE - step;
+							}
+							if (i > 0)
+								i = k - i; /* events after the deciding one */
+							else
+								i = k; /* none passed */
+						}
+						if (i < k && !(c & POKEY_PURETONE)) {
+							const ULONG t = elapsed - i * period;
+							if (c & POKEY_POLY4)
+								out = bit4[(P4 + t) % POKEY_POLY4_SIZE];
+							else if (POKEY_AUDCTL[0] & POKEY_POLY9)
+								out = POKEY_poly9_lookup[(P9 + t) % POKEY_POLY9_SIZE] & 1;
+							else {
+								const ULONG q = (P17 + t) % POKEY_POLY17_SIZE;
+								out = (POKEY_poly17_lookup[q >> 3] >> (q & 7)) & 1;
+							}
+						}
+					}
+					for (ch = 0; ch < 4; ch++)
+						Div_n_cnt[ch] -= elapsed;
+					Div_n_cnt[next_event] = period;
+					POKEYSND_batched_events += k;
+					Samp_n_cnt[1] -= elapsed << 8;
+					P4 = (P4 + elapsed) % POKEY_POLY4_SIZE;
+					P5 = (P5 + elapsed) % POKEY_POLY5_SIZE;
+					P9 = (P9 + elapsed) % POKEY_POLY9_SIZE;
+					P17 = (P17 + elapsed) % POKEY_POLY17_SIZE;
+					/* channel 3 clocks the channel 1 filter, 4 the channel 2 one */
+					if (((next_event == POKEY_CHAN3 && (POKEY_AUDCTL[0] & POKEY_CH1_FILTER))
+					     || (next_event == POKEY_CHAN4 && (POKEY_AUDCTL[0] & POKEY_CH2_FILTER)))
+					    && Outvol[next_event & 0xfd]) {
+						Outvol[next_event & 0xfd] = 0;
+						cur_val -= pokeysnd_AUDV[next_event & 0xfd];
+					}
+					if (out != Outvol[next_event]) {
+						if (Outvol[next_event]) {
+							cur_val -= pokeysnd_AUDV[next_event];
+							Outvol[next_event] = 0;
+						}
+						else {
+							Outvol[next_event] = 1;
+							cur_val += pokeysnd_AUDV[next_event];
+						}
+					}
+					continue;
+				}
+			}
+		}
+#endif
 		/* if the next event is a channel change */
 		if (next_event != POKEY_SAMPLE) {
 			/* shift the polynomial counters */
@@ -803,29 +908,10 @@ static void pokeysnd_process_8(void *sndbuffer, int sndn)
 			   only the CHAN events.  I have to keep track of the change,
 			   though. */
 
-#ifdef AMIGA_PAULA
-            /* Folding base 16/32 computes modulo 15/31 without division.
-               A sample event limits event_min to less than 128 clocks. */
-            P4 += event_min;
-            P4 = (P4 & 15) + (P4 >> 4);
-            if (P4 >= 15)
-                P4 -= 15;
-            P5 += event_min;
-            P5 = (P5 & 31) + (P5 >> 5);
-            if (P5 >= 31)
-                P5 -= 31;
-            P9 += event_min;
-            if (P9 >= POKEY_POLY9_SIZE)
-                P9 -= POKEY_POLY9_SIZE;
-            P17 += event_min;
-            if (P17 >= POKEY_POLY17_SIZE)
-                P17 -= POKEY_POLY17_SIZE;
-#else
-            P4 = (P4 + event_min) % POKEY_POLY4_SIZE;
-            P5 = (P5 + event_min) % POKEY_POLY5_SIZE;
-            P9 = (P9 + event_min) % POKEY_POLY9_SIZE;
+			P4 = (P4 + event_min) % POKEY_POLY4_SIZE;
+			P5 = (P5 + event_min) % POKEY_POLY5_SIZE;
+			P9 = (P9 + event_min) % POKEY_POLY9_SIZE;
 			P17 = (P17 + event_min) % POKEY_POLY17_SIZE;
-#endif
 
 			/* adjust channel counter */
 			Div_n_cnt[next_event] += Div_n_max[next_event];

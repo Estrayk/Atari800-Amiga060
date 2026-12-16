@@ -42,6 +42,18 @@ CRASH_MENU equ 0        ; enable crash menu output
 NEW_CYCLE_EXACT equ 0   ; set to 1 to use the new cycle exact CPU emulation
   endif
 
+  ifnd MEMORY_MEM_POINTER
+MEMORY_MEM_POINTER equ 0  ; set to 1 when C declares UBYTE *MEMORY_mem
+  endif
+
+  ifnd PC6502_SAMPLE
+PC6502_SAMPLE equ 0     ; set to 1 to publish the 6502 PC for the -pcprof sampler
+  endif
+
+  ifnd IDLE_SKIP
+IDLE_SKIP equ 1         ; fast-forward side-effect-free busy-wait loops
+  endif
+
   opt    P=68040,L1,O+,W-
 
   xref _GTIA_GetByte
@@ -105,7 +117,14 @@ NEW_CYCLE_EXACT equ 0   ; set to 1 to use the new cycle exact CPU emulation
   xref _UI_Run
   endif
   xref _CPU_IRQ
+  ifne PC6502_SAMPLE
+  xref _pcprof_6502_pc
+  xref _pcprof_in_cpu
+  endif
   xdef _CPU_GO_m68k
+  ifne IDLE_SKIP
+  xdef _CPU_idle_cycles_skipped
+  endif
   xdef _CPU_GetStatus
   xdef _CPU_PutStatus
   xref _CPU_cim_encountered
@@ -120,6 +139,18 @@ rem_jmp_steps equ 16  ; has to be equal to REMEMBER_JMP_STEPS
   even
 
   cnop 0,4         ; doubleword alignment
+
+  ifne IDLE_SKIP
+; Busy-wait loop fast-forward (IDLE_CHECK below)
+idle_pc     dc.l 0        ; target of the last taken backward branch
+idle_cd     dc.l 0        ; cycle counter when it was last taken
+idle_delta  dc.l -1       ; cycles between the last two times
+_CPU_idle_cycles_skipped dc.l 0
+idle_ok     dc.b 0        ; loop body is side-effect free
+idle_newgo  dc.b 0        ; no branch taken yet in this CPU_GO() call
+idle_off    dc.b 0        ; branch offset of the loop
+  even
+  endif
 
 regP
   ds.b 1        ;
@@ -703,8 +734,18 @@ _CPU_PutStatus:
 
 _CPU_GO_m68k:
   movem.l d2-d7/a2-a6,-(a7)
+  ifne   IDLE_SKIP
+  st     idle_newgo
+  endif
+  ifne   PC6502_SAMPLE
+  st     _pcprof_in_cpu
+  endif
   move.l _ANTIC_xpos,CD
+  ifne   MEMORY_MEM_POINTER
+  move.l _MEMORY_mem,memory_pointer ; MEMORY_mem is a pointer (MEMORY_BANK_REMAP)
+  else
   lea    _MEMORY_mem,memory_pointer
+  endif
   UPDATE_LOCAL_REGS
   ConvertRegP_STATUS d0
   lea    _MEMORY_attrib,attrib_pointer
@@ -2793,10 +2834,136 @@ SOLVE:
   bne.s  SOLVE_PB
   addq.l #cy_Bcc1,CD
   move.b #1,_CPU_delayed_nmi
+  ifne   IDLE_SKIP
+  tst.b  d7
+  bmi.w  IDLE_CHECK
+  endif
   bra.w  NEXTCHANGE_WITHOUT
 SOLVE_PB:
   addq.l #cy_Bcc2,CD
+  ifne   IDLE_SKIP
+  tst.b  d7
+  bmi.w  IDLE_CHECK
+  endif
   bra.w  NEXTCHANGE_WITHOUT
+
+  ifne   IDLE_SKIP
+;/* Busy-wait loops such as  LDA #3 / CMP $335B / BEQ *-5  (Prince of Persia
+;   waiting for its VBI) read only RAM or ROM and change nothing. Within one
+;   CPU_GO() call nothing but the 6502 itself can change memory, and the
+;   6502 stays in the loop, so every iteration is identical. Once the same
+;   backward branch has been taken three times with the same number of cycles
+;   between, as many whole iterations as fit before ANTIC_xpos_limit are
+;   skipped by advancing the cycle counter. The remaining iterations run
+;   normally, so the loop is left at exactly the same cycle as before.
+;   Loops whose body has any instruction other than loads, compares, BIT,
+;   AND #/ORA #, or reads a hardware register, are never skipped, nor is
+;   anything while a POKEY timer IRQ is pending in this scanline. */
+IDLE_CHECK:
+  cmp.l  idle_pc,PC6502
+  bne.s  .new
+  cmp.b  idle_off,d7              ; same branch, not another one to here
+  bne.s  .new
+  tst.b  idle_newgo
+  bne.s  .again
+  move.l CD,d0
+  sub.l  idle_cd,d0               ; cycles since the last time
+  move.l CD,idle_cd
+  move.l idle_delta,d7
+  move.l d0,idle_delta
+  cmp.l  d7,d0                    ; same as the time before?
+  bne.w  NEXTCHANGE_WITHOUT
+  tst.b  idle_ok
+  beq.w  NEXTCHANGE_WITHOUT
+.skip:                            ; d0 = cycles per iteration
+  tst.l  d0
+  ble.w  NEXTCHANGE_WITHOUT
+  ifne   NEW_CYCLE_EXACT
+  tst.b  _POKEY_irq_pending_mask
+  bne.w  NEXTCHANGE_WITHOUT
+  endif
+  move.l _ANTIC_xpos_limit,d7
+  sub.l  CD,d7
+  subq.l #1,d7                    ; stay below the limit
+  ble.w  NEXTCHANGE_WITHOUT
+  divu.l d0,d7                    ; whole iterations that fit
+  mulu.l d0,d7
+  add.l  d7,CD
+  move.l CD,idle_cd
+  add.l  d7,_CPU_idle_cycles_skipped
+  bra.w  NEXTCHANGE_WITHOUT
+.again:
+;  The same loop as in the previous CPU_GO() call, whose cycles per iteration
+;  are in idle_delta. They can differ by a cycle from one call to another, so
+;  nothing is skipped yet: the next iteration is measured, and skipped from
+;  if it matches. The body is checked again in case it was modified.
+  sf     idle_newgo
+  move.l CD,idle_cd
+  bsr.s  idle_scan
+  bra.w  NEXTCHANGE_WITHOUT
+.new:
+  move.l PC6502,idle_pc
+  move.b d7,idle_off
+  move.l CD,idle_cd
+  moveq  #-1,d0
+  move.l d0,idle_delta
+  sf     idle_newgo
+  bsr.s  idle_scan
+  bra.w  NEXTCHANGE_WITHOUT
+
+; Sets idle_ok if the loop from PC6502 (the branch target) to the branch,
+; d7 bytes back (d7 negative), is free of side effects. Uses d0, a0, a1.
+idle_scan:
+  sf     idle_ok
+  move.l PC6502,a0                ; loop start (branch target)
+  move.l a0,a1
+  sub.l  d7,a1
+  subq.l #2,a1                    ; the branch instruction
+.scan:
+  cmp.l  a1,a0
+  beq.s  .body_ok
+  bhi.s  .done
+  moveq  #0,d0
+  move.b (a0),d0
+  move.b (idle_len,pc,d0.l),d0  ; 0: not allowed, else length
+  beq.s  .done
+  subq.b #2,d0
+  beq.s  .two
+  moveq  #0,d0                    ; absolute operand: no hardware registers
+  move.b 2(a0),d0
+  lsl.w  #8,d0
+  move.b 1(a0),d0
+  cmp.b  #isHARDWARE,(attrib_pointer,d0.l)
+  beq.s  .done
+  addq.l #1,a0
+.two:
+  addq.l #2,a0
+  bra.s  .scan
+.body_ok:
+  st     idle_ok
+.done:
+  rts
+
+; Instruction lengths of the opcodes allowed in a skipped loop body.
+idle_len:
+  dc.b 0,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0
+  dc.b 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+  dc.b 0,0,0,0,2,0,0,0,0,2,0,0,3,0,0,0
+  dc.b 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+  dc.b 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+  dc.b 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+  dc.b 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+  dc.b 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+  dc.b 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+  dc.b 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+  dc.b 2,0,2,0,2,2,2,0,0,2,0,0,3,3,3,0
+  dc.b 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+  dc.b 2,0,0,0,2,2,0,0,0,2,0,0,3,3,0,0
+  dc.b 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+  dc.b 2,0,0,0,2,0,0,0,0,0,0,0,3,0,0,0
+  dc.b 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+  even
+  endif
 
 opcode_90: ;/* BCC */
   tst.b  CFLAG
@@ -3285,6 +3452,9 @@ POKEY_TIMER_IRQ_DONE:
   endif
 ****************************************
   clr.b  _CPU_delayed_nmi
+  ifne   PC6502_SAMPLE
+  move.l PC6502,_pcprof_6502_pc
+  endif
   moveq  #0,d7
   move.b (PC6502)+,d7
   ifne   MONITOR_PROFILE
@@ -3295,6 +3465,9 @@ POKEY_TIMER_IRQ_DONE:
   jmp    (a3,d0.w)
 
 END_OF_CYCLE:
+  ifne   PC6502_SAMPLE
+  clr.b  _pcprof_in_cpu
+  endif
   ConvertSTATUS_RegP_destroy d0
   UPDATE_GLOBAL_REGS
   move.l CD,_ANTIC_xpos ;returned value

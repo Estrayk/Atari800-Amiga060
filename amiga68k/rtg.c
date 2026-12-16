@@ -31,7 +31,10 @@
 #include "util.h"
 #include "ui.h"
 #include "paula.h"
+#include "pcprof.h"
+#include "xebank.h"
 #include "antic.h"
+
 
 /* libnix uses this stream device only when launched from Workbench. */
 char *__stdiowin = "NIL:";
@@ -99,9 +102,19 @@ static int show_counters = TRUE;
 static void *screen_memory;
 /* -profile: average milliseconds spent emulating and blitting, every 2 s. */
 static int profile;
+static int pc_profile;
 static double profile_start, profile_emulation, profile_video;
 static unsigned int profile_frames, profile_blits;
 static unsigned long profile_bytes;
+static unsigned long profile_bank_switches;
+extern unsigned long CPU_idle_cycles_skipped; /* cpu-amiga.asm, IDLE_SKIP */
+static unsigned long profile_idle_skipped;
+#ifdef ANTIC_LINE_SKIP
+static unsigned long profile_lines_skipped;
+#endif
+extern int Atari800_profile;
+extern double Atari800_profile_time[3];
+extern unsigned int Atari800_profile_count[2];
 
 /* V36 timer.device ABI, with the time fields kept separate from libc timeval. */
 struct AmigaTimerRequest {
@@ -333,6 +346,10 @@ void PLATFORM_PaletteUpdate(void)
 int PLATFORM_Exit(int run_monitor)
 {
     (void)run_monitor;
+    /* Atari800_Frame can exit() directly, so the CIA interrupt must be
+       removed here, before the code it points to goes away. */
+    PCPROF_Stop();
+    XEBANK_Exit();
     if (window) {
         CloseWindow(window);
         window = NULL;
@@ -541,6 +558,10 @@ int PLATFORM_Initialise(int *argc, char *argv[])
 {
     (void)argc;
     (void)argv;
+
+    /* Moves MEMORY_mem to page-aligned memory for MMU bank switching. */
+    if (XEBANK_Initialise())
+        atexit(XEBANK_Free);
 
     if (!Screen_atari) {
         screen_memory = AllocVec(Screen_HEIGHT * Screen_WIDTH + 15, MEMF_ANY | MEMF_CLEAR);
@@ -962,6 +983,13 @@ int PLATFORM_Keyboard(void)
 
         const unsigned int raw = message->Code & 0x7f;
         const int down = !(message->Code & IECODE_UP_PREFIX);
+        /* Keypad * restarts the PC profile, e.g. once the game is running. */
+        if (pc_profile && raw == 0x5d) {
+            if (down)
+                PCPROF_Reset();
+            ReplyMsg((struct Message *)message);
+            continue;
+        }
         const int mask = console_mask(raw);
         INPUT_key_shift = !!(message->Qualifier & (IEQUALIFIER_LSHIFT | IEQUALIFIER_RSHIFT));
         const int new_press = down && !keys_down[raw];
@@ -1105,6 +1133,8 @@ int main(int argc, char **argv)
             puts("  -window2x           Workbench window at 640x384");
             puts("  -aga                Experimental 256-colour PAL AGA video");
             puts("  -profile            Print emulation and blit times every 2 seconds");
+            puts("  -pcprof             Sample the PC and write T:Atari800.pcprof at exit;");
+            puts("                      keypad * restarts the sampling");
         }
         if (strcmp(argv[i], "-nocounters") == 0)
             show_counters = FALSE;
@@ -1115,7 +1145,9 @@ int main(int argc, char **argv)
         else if (strcmp(argv[i], "-aga") == 0)
             experimental_aga = TRUE;
         else if (strcmp(argv[i], "-profile") == 0)
-            profile = TRUE;
+            profile = Atari800_profile = TRUE;
+        else if (strcmp(argv[i], "-pcprof") == 0)
+            pc_profile = TRUE;
         else if (wide || strcmp(argv[i], "-rtg320") == 0)
             requested_width = wide ? VISIBLE_WIDTH : 320;
         else
@@ -1133,6 +1165,8 @@ int main(int argc, char **argv)
         return 0;
     }
 
+    if (pc_profile && !PCPROF_Start())
+        pc_profile = FALSE;
     if (show_counters) {
         MEMORY_GetCharset(hud_charset);
         cpu_sample_start = Util_time();
@@ -1154,10 +1188,31 @@ int main(int argc, char **argv)
             if (profile_start == 0.0)
                 profile_start = t0;
             else if (t2 - profile_start >= 2.0) {
+                const unsigned int drawn = Atari800_profile_count[0];
+                const unsigned int skipped = Atari800_profile_count[1];
                 printf("frames %u: emulation %.2f ms, video %.2f ms, blits %u (%lu bytes) per frame\n",
                        profile_frames, 1000.0 * profile_emulation / profile_frames,
                        1000.0 * profile_video / profile_frames,
                        profile_blits / profile_frames, profile_bytes / profile_frames);
+                printf("  XE bank switches %lu per frame (%s)\n", (MEMORY_bank_switches - profile_bank_switches) / profile_frames,
+                       XEBANK_Active() ? "MMU remapped" : "copied");
+                profile_bank_switches = MEMORY_bank_switches;
+                printf("  6502 busy-wait cycles skipped %lu per frame\n",
+                       (CPU_idle_cycles_skipped - profile_idle_skipped) / profile_frames);
+                profile_idle_skipped = CPU_idle_cycles_skipped;
+#ifdef ANTIC_LINE_SKIP
+                printf("  ANTIC lines skipped (inputs unchanged) %lu per frame\n",
+                       (ANTIC_lines_skipped - profile_lines_skipped) / profile_frames);
+                profile_lines_skipped = ANTIC_lines_skipped;
+#endif
+                printf("  ANTIC_Frame drawn %.2f ms (%u), skipped %.2f ms (%u); POKEY+sound %.2f ms; rest %.2f ms\n",
+                       drawn ? 1000.0 * Atari800_profile_time[0] / drawn : 0.0, drawn,
+                       skipped ? 1000.0 * Atari800_profile_time[1] / skipped : 0.0, skipped,
+                       1000.0 * Atari800_profile_time[2] / profile_frames,
+                       1000.0 * (profile_emulation - Atari800_profile_time[0] -
+                                 Atari800_profile_time[1] - Atari800_profile_time[2]) / profile_frames);
+                Atari800_profile_time[0] = Atari800_profile_time[1] = Atari800_profile_time[2] = 0.0;
+                Atari800_profile_count[0] = Atari800_profile_count[1] = 0;
                 profile_start = t2;
                 profile_emulation = profile_video = 0.0;
                 profile_frames = profile_blits = 0;

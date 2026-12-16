@@ -35,7 +35,14 @@
 #define MEMORY_dCopyToMem(from, to, size)		memcpy(MEMORY_mem + (to), from, size)
 #define MEMORY_dFillMem(addr1, value, length)	memset(MEMORY_mem + (addr1), value, length)
 
+#ifdef MEMORY_BANK_REMAP
+extern UBYTE *MEMORY_mem;
+/* Restores the 0x4000-0x7fff window's own pages; call before exit. */
+void MEMORY_BankRemapExit(void);
+#else
 extern UBYTE MEMORY_mem[65536 + 2];
+#endif
+extern ULONG MEMORY_bank_switches;
 
 /* RAM size in kilobytes.
    Valid values for Atari800_MACHINE_800 are: 16, 48, 52.

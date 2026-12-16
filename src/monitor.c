@@ -55,6 +55,36 @@
 #include "platform.h"
 #include "statesav.h"
 
+/* With MEMORY_BANK_REMAP, MEMORY_mem's 0x4000-0x7fff window may be mapped by
+   MMU indirect descriptors, which must not be the buffer of Os I/O: go
+   through a copy. */
+static size_t mem_fread(UWORD addr, size_t size, size_t count, FILE *f)
+{
+#ifdef MEMORY_BANK_REMAP
+	UBYTE *copy = (UBYTE *) Util_malloc(size * count + 1);
+	size_t n = fread(copy, size, count, f);
+	memcpy(&MEMORY_mem[addr], copy, n * size);
+	free(copy);
+	return n;
+#else
+	return fread(&MEMORY_mem[addr], size, count, f);
+#endif
+}
+
+static size_t mem_fwrite(UWORD addr, size_t size, size_t count, FILE *f)
+{
+#ifdef MEMORY_BANK_REMAP
+	UBYTE *copy = (UBYTE *) Util_malloc(size * count + 1);
+	size_t n;
+	memcpy(copy, &MEMORY_mem[addr], size * count);
+	n = fwrite(copy, size, count, f);
+	free(copy);
+	return n;
+#else
+	return fwrite(&MEMORY_mem[addr], size, count, f);
+#endif
+}
+
 #ifdef MONITOR_READLINE
 #include <readline/readline.h>
 #include <readline/history.h>
@@ -64,6 +94,7 @@
 
 #include <stdarg.h>
 #include "misc_win.h"
+
 
 FILE *mon_output, *mon_input;
 
@@ -2218,7 +2249,7 @@ static void monitor_read_from_file(UWORD *addr)
 					nbytes=toaddr-fromaddr+1;
 
 					/* if not full block, error */
-					if (fread(&MEMORY_mem[*addr], nbytes, 1, f) == 0) {
+					if (mem_fread(*addr, nbytes, 1, f) == 0) {
 						printf("Bad xex file\n");
 						break;
 					}
@@ -2243,7 +2274,7 @@ static void monitor_read_from_file(UWORD *addr)
 					}
 					else {
 						/* read as many bytes as given or available */
-						if ((nbytes=fread(&MEMORY_mem[*addr], 1, nbytes, f)) == 0)
+						if ((nbytes=mem_fread(*addr, 1, nbytes, f)) == 0)
 							printf("Could not read bytes\n");
 						fclose(f);
 					}
@@ -2329,7 +2360,7 @@ static void monitor_write_to_file(void)
 				wbytes += 6;
 			}
 
-			if (fwrite(&MEMORY_mem[addr1], 1, addr2 - addr1 + 1, f) < nbytes)
+			if (mem_fwrite(addr1, 1, addr2 - addr1 + 1, f) < nbytes)
 				perror(filename);
 
 			wbytes += nbytes;

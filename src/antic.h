@@ -94,6 +94,10 @@ extern UWORD ANTIC_dirty_end[];
 void ANTIC_MarkAllDirty(void);
 void ANTIC_ClearDirty(void);
 #endif
+#ifdef ANTIC_LINE_SKIP
+/* Mode lines not drawn because their inputs had not changed. */
+extern ULONG ANTIC_lines_skipped;
+#endif
 
 /* GTIA calls it on a write to PRIOR */
 void ANTIC_SetPrior(UBYTE prior);

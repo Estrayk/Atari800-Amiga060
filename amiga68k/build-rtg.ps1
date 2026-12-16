@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$ToolchainBin, [int]$SmokeFrames = 0)
+param([Parameter(Mandatory)][string]$ToolchainBin, [int]$SmokeFrames = 0, [switch]$ProfileMap)
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $src = Join-Path $root '../src'
@@ -16,16 +16,24 @@ $sources = $files | ForEach-Object { Join-Path $src $_ }
 $output = 'Atari800-RTG'
 $flags = @()
 $cpuObject = Join-Path $root 'cpu-amiga.o'
-& "$tc\vasmm68k_mot.exe" -m68060 -Fhunk -phxass -DNEW_CYCLE_EXACT=1 -o $cpuObject "$root/cpu-amiga.asm"
+$cpuFlags = @()
+if ($ProfileMap) { $cpuFlags += '-DPC6502_SAMPLE=1' }
+& "$tc\vasmm68k_mot.exe" -m68060 -Fhunk -phxass -DNEW_CYCLE_EXACT=1 -DMEMORY_MEM_POINTER=1 @cpuFlags -o $cpuObject "$root/cpu-amiga.asm"
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $c2pObject = Join-Path $root 'c2p1x1_8_c5_040.o'
 & "$tc\vasmm68k_mot.exe" -m68060 -Fhunk -phxass -o $c2pObject "$root/c2p1x1_8_c5_040.s"
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
+if ($ProfileMap) {
+    # Each function in its own section, so the link map names static
+    # functions too; pcprof_report.py reads the map.
+    $flags += '-ffunction-sections'
+    $flags += "-Wl,-Map=$root/$output.map"
+}
 if ($SmokeFrames -gt 0) {
     $flags += "-DAMIGA_SMOKE_FRAMES=$SmokeFrames"
     $output += '-Test'
 }
-& "$tc\m68k-amigaos-gcc.exe" -m68060 -mcrt=nix20 -O3 -std=gnu99 "-I$root/rtg" "-I$root" "-I$src" -DFALCON_CPUASM=1 @flags @sources "$root/rtg.c" "$root/paula.c" $cpuObject $c2pObject -lm -o "$root/$output"
+& "$tc\m68k-amigaos-gcc.exe" -m68060 -mcrt=nix20 -O2 -std=gnu99 "-I$root/rtg" "-I$root" "-I$src" -DFALCON_CPUASM=1 @flags @sources "$root/rtg.c" "$root/paula.c" "$root/pcprof.c" "$root/xebank.c" "$root/fastmem.c" $cpuObject $c2pObject -lm -o "$root/$output"
 exit $LASTEXITCODE
 
 

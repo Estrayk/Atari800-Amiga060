@@ -2,12 +2,12 @@ Short:        Atari 8-bit emulator for 68060 Amigas
 Author:       David Firth, Atari800 Development Team, Estrayk (Amiga port)
 Uploader:     estrayk33.gmail.com
 Type:         misc/emu
-Version:      7.2.1.9
+Version:      7.2.1.10
 Architecture: m68k-amigaos
-Requires:     AmigaOS 3.2, 68060, Picasso96 RTG or AGA
+Requires:     AmigaOS 3.2, 68060, Picasso96 RTG or AGA; mmu.library recommended
 
-Atari800 7.2.1.9 for AmigaOS
-==========================
+Atari800 7.2.1.10 for AmigaOS
+===========================
 
 Atari800 emulates the Atari 400, 800, XL and XE computers and the
 Atari 5200 console. This port brings Atari800 7.2.1 to 68060 Amigas
@@ -47,11 +47,12 @@ numeric keypad 8/2/4/6 for directions and keypad 0 for fire.
 Frame skip
 ----------
 
-On a 68060, set frame skip to 1:2 to keep the emulation running at
-full speed. Press F1, open Display Settings, select Current refresh
-rate and enter 2. The menu will show 1:2. In PAL this displays about
-25 frames per second when the emulated Atari is running at full speed.
-POKEY audio is still updated on every emulated frame.
+On a 68060 at 93 MHz most games, Prince of Persia included, run at
+full speed with every frame displayed (1:1). For the most demanding
+demos, set frame skip to 1:2: press F1, open Display Settings, select
+Current refresh rate and enter 2. The menu will show 1:2. In PAL this
+displays about 25 frames per second while the emulated Atari runs at
+full speed. POKEY audio is still updated on every emulated frame.
 
 On PiStorm and Vampire systems, leave Current refresh rate at 1
 (1:1) to display every frame. From the Shell, use -refresh 2 for 1:2
@@ -109,6 +110,56 @@ source distribution for license details and full credits.
 
 Original Atari800 project
 https://github.com/atari800/atari800
+
+XE memory and the MMU
+---------------------
+
+On machines with extended memory (130XE, 320XE, 576XE, 1088XE...),
+the 16 KB bank window at $4000-$7FFF is switched by remapping its
+pages through mmu.library (MuLib by Thor), so a bank switch costs
+almost nothing. Without mmu.library, or if the MMU cannot be used,
+the emulator prints "XE banks: ... banks are copied" and copies the
+16 KB instead; this works everywhere and only costs speed. With
+-profile the per-frame bank switch count shows "(MMU remapped)" or
+"(copied)".
+
+Changes from 7.2.1.9 to 7.2.1.10
+------------------------------
+
+- POKEY sound: the bass and every noise or distortion channel were
+  wrong since the first Amiga version. The positions of the poly4/5/9/17
+  noise generators were computed with a shortcut that only holds for
+  events less than 128 clocks apart; low tones are thousands apart.
+  The original Atari800 computation is back, and the output matches
+  Atari800's own Ron Fries engine.
+- POKEY sound: a channel that fires many times between two output
+  samples (fast noise, high tones, volume-only sample playback) is
+  computed in one step instead of event by event, with identical
+  output. Removes the sound peaks of up to 5 ms per frame.
+- XE bank switching through the MMU (mmu.library indirect
+  descriptors), with fast copying as fallback. The MMU mapping is fully
+  undone on exit. No AmigaOS I/O on the remapped pages: state files and
+  the monitor go through intermediate buffers.
+- ANTIC: bitmap mode lines (modes 8-F) without sprites whose screen
+  data, colours and geometry are unchanged are neither drawn nor
+  compared. Lines that change every frame are compared and copied
+  without first computing their signature.
+- 6502 core: side-effect-free busy-wait loops (such as waiting for the
+  vertical blank) are fast-forwarded to the next ANTIC event and leave
+  on exactly the same cycle.
+- Inline memcpy/memset for the many small copies per frame, and a
+  longword block copy for PORTB ROM/bank switching, instead of exec
+  CopyMem.
+- Prince of Persia (130XE, PAL, 1:1) now runs at a steady 50 frames
+  per second on a 93 MHz 68060 (about 16.5 ms of emulation per frame,
+  27.7 ms before).
+- Built with AmigaPorts GCC 16.2 (rc28) at -O2.
+- -profile also reports bank switches, skipped lines and busy-wait
+  cycles. For developers, -pcprof samples the 68060 and 6502 program
+  counters into T:Atari800.pcprof (see amiga68k/pcprof_report.py).
+
+All emulation changes were checked frame by frame (screen hashes and
+POKEY sample output) against the unchanged code.
 
 Changes from 7.2.1.8 to 7.2.1.9
 -----------------------------

@@ -171,5 +171,21 @@ void PLATFORM_SoundWrite(UBYTE const *buffer, unsigned int size);
 #endif /* !SOUND_CALLBACK */
 #endif /* SOUND */
 
+#ifdef MEMORY_BANK_REMAP
+/* XE bank switching by remapping memory instead of copying it.
+   PLATFORM_AllocBankMemory returns memory for num_banks 16 KB banks, aligned
+   so that each bank can be mapped (it exits with an error message when out
+   of memory). PLATFORM_BankRemapStart prepares mapping the 16 KB at window
+   onto bank storage and returns TRUE, or FALSE when it cannot; then the
+   window keeps its own pages and MEMORY_HandlePORTB copies. While active,
+   PLATFORM_BankRemap(n) makes window show banks + n * 16 KB, and
+   PLATFORM_BankRemap(-1) the window's own pages again. */
+UBYTE *PLATFORM_AllocBankMemory(ULONG size);
+void PLATFORM_FreeBankMemory(UBYTE *memory, ULONG size);
+int PLATFORM_BankRemapStart(UBYTE *window, UBYTE *banks, int num_banks);
+void PLATFORM_BankRemap(int bank);
+void PLATFORM_BankRemapStop(void);
+#endif
+
 #endif /* PLATFORM_H_ */
 

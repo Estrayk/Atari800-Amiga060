@@ -36,6 +36,7 @@
 #include "gtia.h"
 #include "log.h"
 #include "memory.h"
+#include "platform.h"
 #include "pbi.h"
 #include "pia.h"
 #include "pokey.h"
@@ -44,7 +45,23 @@
 #include "statesav.h"
 #endif
 
-UBYTE MEMORY_mem[65536 + 2];
+/* Bank and ROM switching copy whole blocks between these buffers; 8-byte
+   alignment (the most the Amiga hunk format allows for static data) lets
+   the copies run by longwords. */
+#ifdef __GNUC__
+#define MEMORY_COPY_ALIGN __attribute__((aligned(8)))
+#else
+#define MEMORY_COPY_ALIGN
+#endif
+
+#ifdef MEMORY_BANK_REMAP
+/* The platform may move this to page-aligned memory (PLATFORM_Initialise),
+   so that the 0x4000-0x7fff window can be remapped by the MMU. */
+static UBYTE memory_storage[65536 + 2] MEMORY_COPY_ALIGN;
+UBYTE *MEMORY_mem = memory_storage;
+#else
+UBYTE MEMORY_mem[65536 + 2] MEMORY_COPY_ALIGN;
+#endif
 
 int MEMORY_ram_size = 64;
 
@@ -74,16 +91,16 @@ map_save save_map[2] = {
 
 #endif /* PAGED_ATTRIB */
 
-UBYTE MEMORY_basic[8192];
-UBYTE MEMORY_os[16384];
+UBYTE MEMORY_basic[8192] MEMORY_COPY_ALIGN;
+UBYTE MEMORY_os[16384] MEMORY_COPY_ALIGN;
 UBYTE MEMORY_xegame[8192];
 
 int MEMORY_xe_bank = 0;
 int MEMORY_selftest_enabled = 0;
 
-static UBYTE under_atarixl_os[16384];
-static UBYTE under_cart809F[8192];
-static UBYTE under_cartA0BF[8192];
+static UBYTE under_atarixl_os[16384] MEMORY_COPY_ALIGN;
+static UBYTE under_cart809F[8192] MEMORY_COPY_ALIGN;
+static UBYTE under_cartA0BF[8192] MEMORY_COPY_ALIGN;
 
 static int cart809F_enabled = FALSE;
 int MEMORY_cartA0BF_enabled = FALSE;
@@ -93,7 +110,7 @@ static ULONG atarixe_memory_size = 0;
 
 /* RAM shadowed by Self-Test in the XE bank seen by ANTIC, when ANTIC/CPU
    separate XE access is active. */
-static UBYTE antic_bank_under_selftest[0x800];
+static UBYTE antic_bank_under_selftest[0x800] MEMORY_COPY_ALIGN;
 
 int MEMORY_have_basic = FALSE; /* Atari BASIC image has been successfully read (Atari 800 only) */
 
@@ -151,23 +168,109 @@ static void alloc_mosaic_memory(void){
 	}
 }
 
+#ifdef XEBANK_DIAG
+extern void XEBANK_Diag(const char *fmt, ...);
+#endif
+#ifdef MEMORY_BANK_REMAP
+/* XE bank switching by remapping the 0x4000-0x7fff window onto the bank's
+   storage in atarixe_memory (PLATFORM_BankRemap) instead of copying 32 KB on
+   every switch. remap_bank is the bank the window shows; -1 means the window
+   has its own pages, holding the data of bank identity_owner, as in the
+   copying scheme. */
+static int remap_active = FALSE;
+static int remap_bank = -1;
+static int identity_owner = 0;
+
+static void remap_to(int bank)
+{
+	if (remap_bank == bank)
+		return;
+	if (remap_bank < 0)
+		/* the window's own pages hold identity_owner's data: save it */
+		memcpy(atarixe_memory + (identity_owner << 14), MEMORY_mem + 0x4000, 0x4000);
+	PLATFORM_BankRemap(bank);
+	remap_bank = bank;
+}
+
+/* Back to the window's own pages without saving or loading data. */
+static void remap_detach(int owner)
+{
+	if (remap_bank >= 0)
+		PLATFORM_BankRemap(-1);
+	remap_bank = -1;
+	identity_owner = owner;
+}
+
+static void remap_stop(void)
+{
+	if (!remap_active)
+		return;
+	if (remap_bank >= 0) {
+		int bank = remap_bank;
+		PLATFORM_BankRemap(-1);
+		memcpy(MEMORY_mem + 0x4000, atarixe_memory + (bank << 14), 0x4000);
+		identity_owner = bank;
+	}
+	remap_bank = -1;
+	PLATFORM_BankRemapStop();
+	remap_active = FALSE;
+}
+
+static void remap_start(int owner)
+{
+	remap_bank = -1;
+	identity_owner = owner;
+	remap_active = PLATFORM_BankRemapStart(MEMORY_mem + 0x4000, atarixe_memory,
+	                                       atarixe_memory_size >> 14);
+}
+
+void MEMORY_BankRemapExit(void)
+{
+	remap_stop();
+}
+#endif /* MEMORY_BANK_REMAP */
+
 static void AllocXEMemory(void)
 {
+#ifdef XEBANK_DIAG
+	XEBANK_Diag("AllocXEMemory ram %d size %lu active %d rb %d\n", MEMORY_ram_size, (unsigned long) atarixe_memory_size, remap_active, remap_bank);
+#endif
 	if (MEMORY_ram_size > 64) {
 		/* don't count 64 KB of base memory */
 		/* count number of 16 KB banks, add 1 for saving base memory 0x4000-0x7fff */
 		ULONG size = (1 + (MEMORY_ram_size - 64) / 16) * 16384;
 		if (size != atarixe_memory_size) {
+#ifdef MEMORY_BANK_REMAP
+			remap_stop();
+			if (atarixe_memory != NULL)
+				PLATFORM_FreeBankMemory(atarixe_memory, atarixe_memory_size);
+			atarixe_memory = PLATFORM_AllocBankMemory(size);
+			atarixe_memory_size = size;
+			memset(atarixe_memory, 0, size);
+			remap_start(0);
+#else
 			if (atarixe_memory != NULL)
 				free(atarixe_memory);
 			atarixe_memory = (UBYTE *) Util_malloc(size);
 			atarixe_memory_size = size;
 			memset(atarixe_memory, 0, size);
+#endif
 		}
+#ifdef MEMORY_BANK_REMAP
+		else if (remap_active)
+			/* machine (re)initialised or state loaded: the window gets its
+			   own pages again, as the copying scheme leaves it */
+			remap_detach(0);
+#endif
 	}
 	/* atarixe_memory not needed, free it */
 	else if (atarixe_memory != NULL) {
+#ifdef MEMORY_BANK_REMAP
+		remap_stop();
+		PLATFORM_FreeBankMemory(atarixe_memory, atarixe_memory_size);
+#else
 		free(atarixe_memory);
+#endif
 		atarixe_memory = NULL;
 		atarixe_memory_size = 0;
 	}
@@ -363,7 +466,17 @@ void MEMORY_StateSave(UBYTE SaveVerbose)
 	temp = MEMORY_ram_size > 64 ? 64 : MEMORY_ram_size;
 	StateSav_SaveINT(&temp, 1);
 	STATESAV_TAG(base_ram);
+#ifdef MEMORY_BANK_REMAP
+	{
+		/* see MEMORY_StateRead: no Os I/O on MMU indirect pages */
+		UBYTE *copy = (UBYTE *) Util_malloc(65536);
+		memcpy(copy, MEMORY_mem, 65536);
+		StateSav_SaveUBYTE(copy, 65536);
+		free(copy);
+	}
+#else
 	StateSav_SaveUBYTE(&MEMORY_mem[0], 65536);
+#endif
 	STATESAV_TAG(base_ram_attrib);
 #ifndef PAGED_ATTRIB
 	StateSav_SaveUBYTE(&MEMORY_attrib[0], 65536);
@@ -480,7 +593,25 @@ void MEMORY_StateRead(UBYTE SaveVerbose, UBYTE StateVersion)
 	if (StateVersion >= 7)
 		/* Read amount of base RAM in kilobytes. */
 		StateSav_ReadINT(&base_ram_kb, 1);
+#ifdef MEMORY_BANK_REMAP
+	/* The saved window belongs to the saved CPU bank, as in the copying
+	   scheme: read it into the window's own pages. */
+	if (remap_active)
+		remap_detach(0);
+#endif
+#ifdef MEMORY_BANK_REMAP
+	{
+		/* MEMORY_mem's window may be mapped by MMU indirect descriptors,
+		   which must not be the buffer of Os I/O (mmu.library manual,
+		   5.3): read into a copy. */
+		UBYTE *copy = (UBYTE *) Util_malloc(65536);
+		StateSav_ReadUBYTE(copy, 65536);
+		memcpy(MEMORY_mem, copy, 65536);
+		free(copy);
+	}
+#else
 	StateSav_ReadUBYTE(&MEMORY_mem[0], 65536);
+#endif
 #ifndef PAGED_ATTRIB
 	StateSav_ReadUBYTE(&MEMORY_attrib[0], 65536);
 #else
@@ -728,9 +859,43 @@ static UBYTE const * builtin_cart(UBYTE portb)
 }
 
 /* Note: this function is only for XL/XE! */
+#if defined(AMIGA_FAST_BANKCOPY) && defined(__GNUC__) && defined(__mc68000__)
+/* PORTB switching copies 2-16 KB blocks on every bank change. Through libnix
+   memcpy these went to exec CopyMem, which was the single hottest code in XE
+   games such as Prince of Persia. All sizes here are multiples of 16; when
+   both pointers are longword aligned, copy 16 bytes per iteration. */
+static void bank_copy(void *dst, const void *src, size_t size)
+{
+	if ((((unsigned long) dst | (unsigned long) src | size) & 3) == 0 && (size & 15) == 0 && size) {
+		register ULONG *d = (ULONG *) dst;
+		register const ULONG *s = (const ULONG *) src;
+		register unsigned long n = size >> 4;
+		__asm__ volatile(
+			"1:\n\t"
+			"move.l (%1)+,(%0)+\n\t"
+			"move.l (%1)+,(%0)+\n\t"
+			"move.l (%1)+,(%0)+\n\t"
+			"move.l (%1)+,(%0)+\n\t"
+			"subq.l #1,%2\n\t"
+			"bne.s 1b"
+			: "+a" (d), "+a" (s), "+d" (n) : : "cc", "memory");
+	}
+	else
+		memcpy(dst, src, size);
+}
+#define memcpy(dst, src, size) bank_copy((dst), (src), (size))
+#endif
+
+/* CPU bank changes since start, for profiling. */
+ULONG MEMORY_bank_switches = 0;
+
 void MEMORY_HandlePORTB(UBYTE byte, UBYTE oldval)
 {
 	int antic_bank = 0;
+#ifdef XEBANK_DIAG
+	XEBANK_Diag("portb %02x old %02x xe %d st %d rb %d io %d axe %p\n", byte, oldval, MEMORY_xe_bank,
+	            MEMORY_selftest_enabled, remap_bank, identity_owner, ANTIC_xe_ptr);
+#endif
 	int mapram_selected = FALSE;
 	int new_mapram_selected = FALSE;
 
@@ -793,8 +958,19 @@ void MEMORY_HandlePORTB(UBYTE byte, UBYTE oldval)
 			MEMORY_selftest_enabled = FALSE;
 		}
 		if (cpu_bank != new_cpu_bank) {
-			memcpy(atarixe_memory + (cpu_bank << 14), MEMORY_mem + 0x4000, 0x4000);
-			memcpy(MEMORY_mem + 0x4000, atarixe_memory + (new_cpu_bank << 14), 0x4000);
+			++MEMORY_bank_switches;
+#ifdef MEMORY_BANK_REMAP
+			if (remap_active) {
+				if (remap_bank < 0)
+					identity_owner = cpu_bank;
+				remap_to(new_cpu_bank);
+			}
+			else
+#endif
+			{
+				memcpy(atarixe_memory + (cpu_bank << 14), MEMORY_mem + 0x4000, 0x4000);
+				memcpy(MEMORY_mem + 0x4000, atarixe_memory + (new_cpu_bank << 14), 0x4000);
+			}
 		}
 
 		if (MEMORY_ram_size == 128 || MEMORY_ram_size == MEMORY_RAM_320_COMPY_SHOP)
@@ -911,6 +1087,9 @@ void MEMORY_HandlePORTB(UBYTE byte, UBYTE oldval)
 		}
 	}
 }
+#if defined(AMIGA_FAST_BANKCOPY) && defined(__GNUC__) && defined(__mc68000__)
+#undef memcpy
+#endif
 
 /* Mosaic banking scheme: writing to 0xffc0+<n> selects ram bank <n>, if 
  * that is past the last available bank, selects rom.  Banks are 4k, 

@@ -184,6 +184,7 @@ static UBYTE *scratchFillLimit;
 
 #ifdef ANTIC_LINE_BUFFER
 static void mark_dirty(int row, int first, int end);
+static UBYTE line_sig_valid[Screen_HEIGHT];
 /* Writes made outside ANTIC_Frame (UI, LEDs, status text) go straight to
    Screen_atari, so record them for the platform blit. */
 static void mark_dirty_bytes(const UBYTE *ptr, ULONG size)
@@ -197,11 +198,14 @@ static void mark_dirty_bytes(const UBYTE *ptr, ULONG size)
 	if (last_row >= Screen_HEIGHT)
 		last_row = Screen_HEIGHT - 1;
 	if (row == last_row) {
+		line_sig_valid[row] = 0;
 		mark_dirty(row, (offset % Screen_WIDTH) / 4, (last % Screen_WIDTH) / 4 + 1);
 		return;
 	}
-	for (; row <= last_row; row++)
+	for (; row <= last_row; row++) {
+		line_sig_valid[row] = 0;
 		mark_dirty(row, 0, Screen_WIDTH / 4);
+	}
 }
 #endif
 
@@ -307,9 +311,12 @@ static void mark_dirty(int row, int first, int end)
 		ANTIC_dirty_end[row] = end;
 }
 
+static void invalidate_signatures(void);
+
 void ANTIC_MarkAllDirty(void)
 {
 	int row;
+	invalidate_signatures();
 	for (row = 0; row < Screen_HEIGHT; row++) {
 		ANTIC_dirty_first[row] = 0;
 		ANTIC_dirty_end[row] = Screen_WIDTH / 4;
@@ -322,12 +329,102 @@ void ANTIC_ClearDirty(void)
 	memset(ANTIC_dirty_end, 0, sizeof(ANTIC_dirty_end));
 }
 
+/* Signature of each committed row, computed from the cache-resident line
+   buffer. When a new line has the same 64-bit signature as the row it
+   replaces, the row is not read back from RAM: that read, a cache miss every
+   16 bytes, was the main cost of commit_line. Anything that writes
+   Screen_atari outside ANTIC_Frame clears the row's valid flag. */
+static ULONG line_sig[Screen_HEIGHT][2];
+static UBYTE line_sig_valid[Screen_HEIGHT];
+static ULONG *line_sig_screen;
+
+static void invalidate_signatures(void)
+{
+	memset(line_sig_valid, 0, sizeof(line_sig_valid));
+}
+
+#ifdef ANTIC_LINE_SKIP
+/* Bitmap mode lines (ANTIC modes 8-F) without players or missiles, GTIA
+   modes or artifacting are a function of the screen bytes ANTIC fetched,
+   the colours and the line geometry. draw_partial_scanline() hashes those
+   inputs for a line drawn in one piece; when the row's last line had the
+   same inputs and the row is still valid, nothing is drawn, hashed or
+   compared: the line is already in Screen_atari. */
+#define LINE_KEY_WORDS 10
+static ULONG line_key[Screen_HEIGHT][LINE_KEY_WORDS];
+static UBYTE line_key_valid[Screen_HEIGHT];
+static ULONG pending_key[LINE_KEY_WORDS];
+static int pending_key_set;
+static int line_skip;
+ULONG ANTIC_lines_skipped;
+#endif
+
+static UBYTE line_churn[Screen_HEIGHT]; /* row changed in its last commit */
+
 static void commit_line(void)
 {
 	const ULONG *src = line_buffer;
 	ULONG *dst = screen_row;
 	int first = LINE_FIRST_LONG;
 	int end = LINE_END_LONG;
+	const int row = screen_row_index;
+	ULONG sig_mul = 0x811c9dc5, sig_rot = 0x6a09e667;
+	int i;
+
+#ifdef ANTIC_LINE_SKIP
+	if (line_skip) {
+		line_skip = 0;
+		screen_row += Screen_WIDTH / 4;
+		screen_row_index++;
+		return;
+	}
+	if (pending_key_set) {
+		memcpy(line_key[row], pending_key, sizeof(pending_key));
+		line_key_valid[row] = 1;
+		pending_key_set = 0;
+	}
+	else
+		line_key_valid[row] = 0;
+#endif
+
+	/* A row that changed in the previous frame will most likely change
+	   again (scrollers, animation): hashing it would only add to the
+	   compare and copy below, so go straight to them. The signature stays
+	   invalid until the row is found unchanged. */
+	if (line_churn[row]) {
+		line_sig_valid[row] = 0;
+		while (first < end && src[first] == dst[first] && src[first + 1] == dst[first + 1])
+			first += 2;
+		if (first < end) {
+			if (src[first] == dst[first])
+				first++;
+			while (src[end - 1] == dst[end - 1])
+				end--;
+			memcpy(dst + first, src + first, (end - first) * sizeof(ULONG));
+			mark_dirty(screen_row_index, first, end);
+		}
+		else
+			line_churn[row] = 0;
+		screen_row += Screen_WIDTH / 4;
+		screen_row_index++;
+		return;
+	}
+
+	/* Two independent 32-bit hashes, paired so the 68060 can issue the
+	   multiply chain and the rotate chain in parallel. */
+	for (i = LINE_FIRST_LONG; i < LINE_END_LONG; i++) {
+		const ULONG x = src[i];
+		sig_mul = (sig_mul ^ x) * 0x01000193;
+		sig_rot = ((sig_rot << 5) | (sig_rot >> 27)) + x;
+	}
+	if (line_sig_valid[row] && line_sig[row][0] == sig_mul && line_sig[row][1] == sig_rot) {
+		screen_row += Screen_WIDTH / 4;
+		screen_row_index++;
+		return;
+	}
+	line_sig[row][0] = sig_mul;
+	line_sig[row][1] = sig_rot;
+	line_sig_valid[row] = 1;
 
 	/* Unrolled by two: most rows are unchanged, and the 68060 issues the
 	   two compares of a pair in parallel. LINE_END_LONG - LINE_FIRST_LONG is
@@ -341,6 +438,7 @@ static void commit_line(void)
 			end--;
 		memcpy(dst + first, src + first, (end - first) * sizeof(ULONG));
 		mark_dirty(screen_row_index, first, end);
+		line_churn[row] = 1;
 	}
 	screen_row += Screen_WIDTH / 4;
 	screen_row_index++;
@@ -2319,9 +2417,48 @@ static void draw_antic_e(int nchars, const UBYTE *antic_memptr, UWORD *ptr, cons
 	lookup2[0x80] = lookup2[0x20] = lookup2[0x08] = lookup2[0x02] = ANTIC_cl[C_PF1];
 	lookup2[0xc0] = lookup2[0x30] = lookup2[0x0c] = lookup2[0x03] = ANTIC_cl[C_PF2];
 
+#if defined(WORDS_UNALIGNED_OK) && !defined(DIRTYRECT)
+	/* Each nibble of screen data is two 2-bit pixels, i.e. four screen bytes:
+	   one long lookup and one long write per nibble instead of four of each. */
+	ULONG nibble[16];
+	{
+		const UWORD colour[4] = { ANTIC_cl[C_BAK], ANTIC_cl[C_PF0], ANTIC_cl[C_PF1], ANTIC_cl[C_PF2] };
+		int n;
+		for (n = 0; n < 16; n++)
+#ifdef WORDS_BIGENDIAN
+			nibble[n] = ((ULONG) colour[n >> 2] << 16) | colour[n & 3];
+#else
+			nibble[n] = ((ULONG) colour[n & 3] << 16) | colour[n >> 2];
+#endif
+	}
+	(void) background;
+#endif
+
 	CHAR_LOOP_BEGIN
 		UBYTE screendata = *antic_memptr++;
 		if (IS_ZERO_ULONG(t_pm_scanline_ptr)) {
+#if defined(WORDS_UNALIGNED_OK) && !defined(DIRTYRECT)
+			const ULONG a = nibble[screendata >> 4], b = nibble[screendata & 0x0f];
+			if (((ULONG) ptr & 2) == 0) {
+				WRITE_VIDEO_LONG_UNALIGNED((ULONG *) ptr, a);
+				WRITE_VIDEO_LONG_UNALIGNED(((ULONG *) ptr) + 1, b);
+			}
+			else {
+				/* a misaligned long write costs the 68060 more than two words */
+#ifdef WORDS_BIGENDIAN
+				WRITE_VIDEO(ptr, (UWORD) (a >> 16));
+				WRITE_VIDEO(ptr + 1, (UWORD) a);
+				WRITE_VIDEO(ptr + 2, (UWORD) (b >> 16));
+				WRITE_VIDEO(ptr + 3, (UWORD) b);
+#else
+				WRITE_VIDEO(ptr, (UWORD) a);
+				WRITE_VIDEO(ptr + 1, (UWORD) (a >> 16));
+				WRITE_VIDEO(ptr + 2, (UWORD) b);
+				WRITE_VIDEO(ptr + 3, (UWORD) (b >> 16));
+#endif
+			}
+			ptr += 4;
+#else
 			if (screendata) {
 				WRITE_VIDEO(ptr++, lookup2[screendata & 0xc0]);
 				WRITE_VIDEO(ptr++, lookup2[screendata & 0x30]);
@@ -2330,6 +2467,7 @@ static void draw_antic_e(int nchars, const UBYTE *antic_memptr, UWORD *ptr, cons
 			}
 			else
 				DRAW_BACKGROUND(C_BAK)
+#endif
 		}
 		else {
 			const UBYTE *c_pm_scanline_ptr = (const UBYTE *) t_pm_scanline_ptr;
@@ -2981,6 +3119,12 @@ void ANTIC_Frame(int draw_display)
 	scrn_ptr = (UWORD *) line_buffer;
 	screen_row = Screen_atari;
 	screen_row_index = 0;
+	/* INPUT_DrawMousePointer XORs a pointer straight into Screen_atari. */
+	if (line_sig_screen != Screen_atari
+	 || INPUT_mouse_mode == INPUT_MOUSE_PEN || INPUT_mouse_mode == INPUT_MOUSE_GUN) {
+		invalidate_signatures();
+		line_sig_screen = Screen_atari;
+	}
 #else
 	scrn_ptr = (UWORD *) Screen_atari;
 #endif
@@ -3472,6 +3616,47 @@ void draw_partial_scanline(int l, int r)
 	/* use this variable to alter the number of chars saved */
 	/* int l_borderpfchar=0; */
 
+#if defined(ANTIC_LINE_SKIP) && !defined(BASIC) && !defined(CURSES_BASIC)
+	if (l <= lborder_start && r >= rborder_end && anticmode >= 8 && (ANTIC_DMACTL & 3) != 0
+	    && !GTIA_pm_dirty && ANTIC_artif_mode == 0 && (GTIA_PRIOR & 0xc0) == 0
+	    && left_border_start == lborder_start && right_border_end == rborder_end
+	    && draw_antic_ptr_changed == 0) {
+		const int row = screen_row_index;
+		ULONG h1 = 0x811c9dc5, h2 = 0x6a09e667;
+		const ULONG *m;
+		int i;
+		if (need_load) {
+			antic_load();
+			need_load = FALSE;
+		}
+		m = (const ULONG *) antic_memory;
+		for (i = 0; i < (int) (sizeof(antic_memory) / 4); i++) {
+			const ULONG x = m[i];
+			h1 = (h1 ^ x) * 0x01000193;
+			h2 = ((h2 << 5) | (h2 >> 27)) + x;
+		}
+		pending_key[0] = h1;
+		pending_key[1] = h2;
+		pending_key[2] = (ULONG) draw_antic_ptr;
+		pending_key[3] = ((ULONG) anticmode << 24) | ((ULONG) md << 16) | ((ULONG) GTIA_PRIOR << 8) | (ULONG) ANTIC_margin;
+		pending_key[4] = ((ULONG) (UWORD) x_min[md] << 16) | (UWORD) ch_offset[md];
+		pending_key[5] = ((ULONG) (UWORD) chars_displayed[md] << 16) | ((ULONG) (UBYTE) left_border_chars << 8) | (UBYTE) right_border_start;
+		pending_key[6] = ((ULONG) ANTIC_cl[C_BAK] << 16) | ANTIC_cl[C_PF0];
+		pending_key[7] = ((ULONG) ANTIC_cl[C_PF1] << 16) | ANTIC_cl[C_PF2];
+		pending_key[8] = ((ULONG) ANTIC_cl[C_PF3] << 16) | ANTIC_cl[C_HI2];
+		pending_key[9] = ANTIC_cl[C_HI3];
+		if (line_key_valid[row] && line_sig_valid[row]
+		    && memcmp(line_key[row], pending_key, sizeof(pending_key)) == 0) {
+			line_skip = 1;
+			pending_key_set = 0;
+			ANTIC_lines_skipped++;
+			return;
+		}
+		pending_key_set = 1;
+	}
+	else
+		pending_key_set = 0;
+#endif
 	r_pfchar = chars_displayed[md];
 	if (md == NORMAL1 || md == SCROLL1) { /* modes 6,7,a,b,c */
 		r_pfchar *= 2;
@@ -3529,7 +3714,8 @@ void draw_partial_scanline(int l, int r)
 		l_pfchar = (sv_bufstart - x_min[md]) / 4;
 		left_border_chars = 0; /* don't display left border */
 	}
-	memcpy(sv_buf, scrn_ptr + sv_bufstart, sv_bufsize * sizeof(UWORD)); /* save part of screen */
+	if (sv_bufsize)
+		memcpy(sv_buf, scrn_ptr + sv_bufstart, sv_bufsize * sizeof(UWORD)); /* save part of screen */
 
 	if (r <= lborder_end) {
 		/* right_end_char = (r + 3) / 4; */
@@ -3588,7 +3774,8 @@ void draw_partial_scanline(int l, int r)
 		x_min_adj = l_pfchar * 4;
 		ch_adj = l_pfchar;
 	}
-	memcpy(sv_buf2, scrn_ptr + sv_bufstart2, sv_bufsize2 * sizeof(UWORD)); /* save part of screen */
+	if (sv_bufsize2)
+		memcpy(sv_buf2, scrn_ptr + sv_bufstart2, sv_bufsize2 * sizeof(UWORD)); /* save part of screen */
 
 	if (dont_display_playfield) {
 /* the idea here is to use draw_antic_0_ptr() to draw just the border only, since */
@@ -3608,8 +3795,10 @@ void draw_partial_scanline(int l, int r)
 			scrn_ptr + x_min[md] + x_min_adj,
 			(ULONG *) &GTIA_pm_scanline[x_min[md] + x_min_adj]);
 	}
-	memcpy(scrn_ptr + sv_bufstart2, sv_buf2, sv_bufsize2 * sizeof(UWORD)); /* restore screen */
-	memcpy(scrn_ptr + sv_bufstart, sv_buf, sv_bufsize * sizeof(UWORD)); /* restore screen */
+	if (sv_bufsize2)
+		memcpy(scrn_ptr + sv_bufstart2, sv_buf2, sv_bufsize2 * sizeof(UWORD)); /* restore screen */
+	if (sv_bufsize)
+		memcpy(scrn_ptr + sv_bufstart, sv_buf, sv_bufsize * sizeof(UWORD)); /* restore screen */
 
 	/* restore border global variables */
 	left_border_chars=lborder_chars;

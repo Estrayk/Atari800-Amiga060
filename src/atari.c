@@ -1442,8 +1442,28 @@ static void basic_frame(void)
 #endif /* defined(BASIC) || defined(VERY_SLOW) || defined(CURSES_BASIC) */
 #endif /* LIBATARI800 */
 
+#ifdef AMIGA_RTG_FRAME_SYNC
+/* Set by the Amiga -profile option: [0] ANTIC_Frame on drawn frames (6502 +
+   ANTIC/GTIA drawing), [1] ANTIC_Frame on skipped frames (6502 without
+   drawing), [2] POKEY_Frame + Sound_Update. Seconds, summed until reset. */
+int Atari800_profile = FALSE;
+double Atari800_profile_time[3];
+unsigned int Atari800_profile_count[2];
+#define PROFILE_START(var) const double var = Atari800_profile ? PLATFORM_Time() : 0.0
+#define PROFILE_END(var, slot) do { if (Atari800_profile) Atari800_profile_time[slot] += PLATFORM_Time() - (var); } while (0)
+#else
+#define PROFILE_START(var)
+#define PROFILE_END(var, slot)
+#endif
+
+#ifdef XEBANK_DIAG
+extern void XEBANK_Diag(const char *fmt, ...);
+#endif
 void Atari800_Frame(void)
 {
+#ifdef XEBANK_DIAG
+	XEBANK_Diag("frame %d\n", Atari800_nframes);
+#endif
 #ifndef BASIC
 	static int refresh_counter = 0;
 
@@ -1518,7 +1538,14 @@ void Atari800_Frame(void)
 #ifdef CURSES_BASIC
 		basic_frame();
 #else
-		ANTIC_Frame(TRUE);
+		{
+			PROFILE_START(t_antic);
+			ANTIC_Frame(TRUE);
+			PROFILE_END(t_antic, 0);
+#ifdef AMIGA_RTG_FRAME_SYNC
+			++Atari800_profile_count[0];
+#endif
+		}
 		INPUT_DrawMousePointer();
 		Screen_DrawAtariSpeed(Util_time());
 		Screen_DrawDiskLED();
@@ -1535,11 +1562,20 @@ void Atari800_Frame(void)
 #if defined(VERY_SLOW) || defined(CURSES_BASIC)
 		basic_frame();
 #else
-		ANTIC_Frame(Atari800_collisions_in_skipped_frames);
+		{
+			PROFILE_START(t_antic);
+			ANTIC_Frame(Atari800_collisions_in_skipped_frames);
+			PROFILE_END(t_antic, 1);
+#ifdef AMIGA_RTG_FRAME_SYNC
+			++Atari800_profile_count[1];
+#endif
+		}
 #endif
 		Atari800_display_screen = FALSE;
 	}
 #endif /* BASIC */
+	{
+	PROFILE_START(t_sound);
 	POKEY_Frame();
 	if (ACIDTEST_enabled)
 		ACIDTEST_Frame();
@@ -1549,6 +1585,8 @@ void Atari800_Frame(void)
 #ifdef SOUND
 	Sound_Update();
 #endif
+	PROFILE_END(t_sound, 2);
+	}
 #if defined(AUDIO_RECORDING) || defined(VIDEO_RECORDING)
 	/* multimedia stats are drawn here so they don't get recorded in the video */
 	Screen_DrawMultimediaStats();

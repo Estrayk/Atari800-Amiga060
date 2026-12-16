@@ -359,6 +359,8 @@ static int line_skip;
 ULONG ANTIC_lines_skipped;
 #endif
 
+static UBYTE line_churn[Screen_HEIGHT]; /* row changed in its last commit */
+
 static void commit_line(void)
 {
 	const ULONG *src = line_buffer;
@@ -384,6 +386,29 @@ static void commit_line(void)
 	else
 		line_key_valid[row] = 0;
 #endif
+
+	/* A row that changed in the previous frame will most likely change
+	   again (scrollers, animation): hashing it would only add to the
+	   compare and copy below, so go straight to them. The signature stays
+	   invalid until the row is found unchanged. */
+	if (line_churn[row]) {
+		line_sig_valid[row] = 0;
+		while (first < end && src[first] == dst[first] && src[first + 1] == dst[first + 1])
+			first += 2;
+		if (first < end) {
+			if (src[first] == dst[first])
+				first++;
+			while (src[end - 1] == dst[end - 1])
+				end--;
+			memcpy(dst + first, src + first, (end - first) * sizeof(ULONG));
+			mark_dirty(screen_row_index, first, end);
+		}
+		else
+			line_churn[row] = 0;
+		screen_row += Screen_WIDTH / 4;
+		screen_row_index++;
+		return;
+	}
 
 	/* Two independent 32-bit hashes, paired so the 68060 can issue the
 	   multiply chain and the rotate chain in parallel. */
@@ -413,6 +438,7 @@ static void commit_line(void)
 			end--;
 		memcpy(dst + first, src + first, (end - first) * sizeof(ULONG));
 		mark_dirty(screen_row_index, first, end);
+		line_churn[row] = 1;
 	}
 	screen_row += Screen_WIDTH / 4;
 	screen_row_index++;
@@ -1996,6 +2022,27 @@ static void draw_antic_4(int nchars, const UBYTE *antic_memptr, UWORD *ptr, cons
 	lookup2[0xc0] = lookup2[0x30] = lookup2[0x0c] = lookup2[0x03] = ANTIC_cl[C_PF2];
 	lookup2[0xcf] = lookup2[0x3f] = lookup2[0x1b] = lookup2[0x12] = ANTIC_cl[C_PF3];
 
+#if defined(WORDS_UNALIGNED_OK) && !defined(DIRTYRECT)
+	/* As in draw_antic_e: a nibble of font data is two 2-bit pixels, one long.
+	   nibble[16..31] are for inverse characters, whose 11 pixels use PF3. */
+	ULONG nibble[32];
+	{
+		const UWORD colour[5] = { ANTIC_cl[C_BAK], ANTIC_cl[C_PF0], ANTIC_cl[C_PF1], ANTIC_cl[C_PF2], ANTIC_cl[C_PF3] };
+		int n;
+		for (n = 0; n < 16; n++) {
+			const int hi = n >> 2, lo = n & 3;
+#ifdef WORDS_BIGENDIAN
+			nibble[n] = ((ULONG) colour[hi] << 16) | colour[lo];
+			nibble[n + 16] = ((ULONG) colour[hi == 3 ? 4 : hi] << 16) | colour[lo == 3 ? 4 : lo];
+#else
+			nibble[n] = ((ULONG) colour[lo] << 16) | colour[hi];
+			nibble[n + 16] = ((ULONG) colour[lo == 3 ? 4 : lo] << 16) | colour[hi == 3 ? 4 : hi];
+#endif
+		}
+	}
+	(void) background;
+#endif
+
 	CHAR_LOOP_BEGIN
 		UBYTE screendata = *antic_memptr++;
 		const UWORD *lookup;
@@ -2010,6 +2057,13 @@ static void draw_antic_4(int nchars, const UBYTE *antic_memptr, UWORD *ptr, cons
 		chdata = chptr[(screendata & 0x7f) << 3];
 #endif
 		if (IS_ZERO_ULONG(t_pm_scanline_ptr)) {
+#if defined(WORDS_UNALIGNED_OK) && !defined(DIRTYRECT)
+			const ULONG *nib = nibble + ((screendata >> 3) & 0x10);
+			WRITE_VIDEO_LONG_UNALIGNED((ULONG *) ptr, nib[chdata >> 4]);
+			WRITE_VIDEO_LONG_UNALIGNED(((ULONG *) ptr) + 1, nib[chdata & 0x0f]);
+			ptr += 4;
+			(void) lookup;
+#else
 			if (chdata) {
 				WRITE_VIDEO(ptr++, lookup[chdata & 0xc0]);
 				WRITE_VIDEO(ptr++, lookup[chdata & 0x30]);
@@ -2018,6 +2072,7 @@ static void draw_antic_4(int nchars, const UBYTE *antic_memptr, UWORD *ptr, cons
 			}
 			else
 				DRAW_BACKGROUND(C_BAK)
+#endif
 		}
 		else {
 			const UBYTE *c_pm_scanline_ptr = (const UBYTE *) t_pm_scanline_ptr;

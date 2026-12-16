@@ -35,6 +35,11 @@
 #include "xebank.h"
 #include "antic.h"
 
+/* Spans shorter than this are copied inline (fastmem.c): for the typical
+   dirty span of a few dozen bytes the exec call costs more than the copy. */
+#define SMALL_COPY 256
+
+
 /* libnix uses this stream device only when launched from Workbench. */
 char *__stdiowin = "NIL:";
 
@@ -607,7 +612,9 @@ static void copy_rtg_span(unsigned int *previous, const unsigned int *pixels,
 {
     const unsigned int offset = first * sizeof(*pixels);
     const unsigned int bytes = (end - first) * sizeof(*pixels);
-    if (aligned)
+    if (bytes < SMALL_COPY)
+        memcpy(destination + offset, pixels + first, bytes);
+    else if (aligned)
         CopyMemQuick((void *)(pixels + first), destination + offset, bytes);
     else
         CopyMem((void *)(pixels + first), destination + offset, bytes);
@@ -771,7 +778,9 @@ void PLATFORM_DisplayScreen(void)
             if (first < end) {
                 const unsigned int offset = first * 4;
                 const unsigned int bytes = (end - first) * 4;
-                if (aligned)
+                if (bytes < SMALL_COPY)
+                    memcpy(destination + offset, source + offset, bytes);
+                else if (aligned)
                     CopyMemQuick((void *)(source + offset), destination + offset, bytes);
                 else
                     CopyMem((void *)(source + offset), destination + offset, bytes);

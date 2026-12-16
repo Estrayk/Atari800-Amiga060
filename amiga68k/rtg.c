@@ -39,7 +39,7 @@
 /* libnix uses this stream device only when launched from Workbench. */
 char *__stdiowin = "NIL:";
 
-#define AMIGA_PORT_REVISION "9"
+#define AMIGA_PORT_REVISION "10"
 static const char amiga_version[] __attribute__((used)) =
     "\0$VER: Atari800 " PACKAGE_VERSION "." AMIGA_PORT_REVISION "\r\n";
 

@@ -2,7 +2,7 @@
 
 ## Atari800
 
-This AmigaOS port is based on [Atari800 7.2.1](https://github.com/atari800/atari800/tree/ATARI800_7_2_1), originally written by David Firth and maintained by the Atari800 Development Team. See [the full upstream credits](DOC/CREDITS) and [COPYING](COPYING). The Atari800 code and the derivative port are distributed under the GNU GPL, version 2 or later, subject to the notices in individual files.
+This AmigaOS port is based on [Atari800 7.3.1](https://github.com/atari800/atari800/tree/ATARI800_7_3_1), originally written by David Firth and maintained by the Atari800 Development Team. See [the full upstream credits](DOC/CREDITS) and [COPYING](COPYING). The Atari800 code and the derivative port are distributed under the GNU GPL, version 2 or later, subject to the notices in individual files.
 
 Estrayk maintains the AmigaOS 68060 RTG port. The 7.2.1.9 ANTIC and RTG optimization patch and the 7.2.1.10 performance and POKEY sound work were contributed by Claude.
 

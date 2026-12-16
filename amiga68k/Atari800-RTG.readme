@@ -2,15 +2,15 @@ Short:        Atari 8-bit emulator for 68060 Amigas
 Author:       David Firth, Atari800 Development Team, Estrayk (Amiga port)
 Uploader:     estrayk33.gmail.com
 Type:         misc/emu
-Version:      7.2.1.10
+Version:      7.3.1.1
 Architecture: m68k-amigaos
 Requires:     AmigaOS 3.2, 68060, Picasso96 RTG or AGA; mmu.library recommended
 
-Atari800 7.2.1.10 for AmigaOS
-===========================
+Atari800 7.3.1.1 for AmigaOS
+============================
 
 Atari800 emulates the Atari 400, 800, XL and XE computers and the
-Atari 5200 console. This port brings Atari800 7.2.1 to 68060 Amigas
+Atari 5200 console. This port brings Atari800 7.3.1 to 68060 Amigas
 with Picasso96 RTG graphics and Paula sound. AGA video is experimental.
 
 
@@ -122,6 +122,21 @@ the emulator prints "XE banks: ... banks are copied" and copies the
 16 KB instead; this works everywhere and only costs speed. With
 -profile the per-frame bank switch count shows "(MMU remapped)" or
 "(copied)".
+
+Changes from 7.2.1.10 to 7.3.1.1
+------------------------------
+
+- Based on Atari800 7.3.1. Its emulation fixes are included:
+  - The emulated machine no longer hangs when a program disables a
+    POKEY timer IRQ just before it fires, as some music players do
+    (upstream #296, a regression since Atari800 7.1.0).
+  - No hang on very short gaps in tape images (upstream #295).
+  - Playback of recorded input events (-playback) reads joysticks and
+    triggers correctly.
+  The rest of 7.3.x (video/audio recording options, SDL, X11, Windows
+  and macOS packages, zip download) does not apply to this port.
+- The version string (Workbench "version" command) reports the port
+  version again; 7.2.1.10 still said 7.2.1.9 until its update.
 
 Changes from 7.2.1.9 to 7.2.1.10
 ------------------------------

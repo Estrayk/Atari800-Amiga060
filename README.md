@@ -1,6 +1,6 @@
 # Atari800 for Amiga 68060
 
-Version **7.2.1.10** is an AmigaOS port of Atari800 7.2.1. It supports
+Version **7.3.1.1** is an AmigaOS port of Atari800 7.3.1. It supports
 Picasso96 RTG and experimental PAL AGA output, with POKEY audio played
 through Paula DMA. It needs a 68060 (or a compatible accelerator such as
 PiStorm/Emu68 or Vampire). With mmu.library installed, XE memory banks are

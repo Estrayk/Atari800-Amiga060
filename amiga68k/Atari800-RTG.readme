@@ -1,17 +1,17 @@
-Short:        Atari 8-bit emulator for 68060 Amigas
+Short:        Atari 8-bit and 5200 emulator
 Author:       David Firth, Atari800 Development Team, Estrayk (Amiga port)
-Uploader:     estrayk33.gmail.com
+Uploader:     estrayk33@gmail.com
 Type:         misc/emu
-Version:      7.3.1.1
+Version:      7.3.1.2
 Architecture: m68k-amigaos
-Requires:     AmigaOS 3.2, 68060, Picasso96 RTG or AGA; mmu.library recommended
+Requires:     AmigaOS 3.2, 68060, P96 RTG or AGA; mmu.library recommended
 
-Atari800 7.3.1.1 for AmigaOS
+Atari800 7.3.1.2 for AmigaOS
 ============================
 
 Atari800 emulates the Atari 400, 800, XL and XE computers and the
 Atari 5200 console. This port brings Atari800 7.3.1 to 68060 Amigas
-with Picasso96 RTG graphics and Paula sound. AGA video is experimental.
+with P96 RTG graphics and Paula sound. AGA video is experimental.
 
 
 Features
@@ -63,9 +63,9 @@ Video modes
 
 RTG full screen is the default. Choose 320x240 or 384x272 under
 F1 > Display Settings > RTG resolution, or launch with -rtg320 or
--rtg384. Full-screen RTG requires an 8-bit Picasso96 mode.
+-rtg384. Full-screen RTG requires an 8-bit P96 mode.
 
-On a Picasso96 Workbench screen, use -window for 320x192 or -window2x
+On a P96 Workbench screen, use -window for 320x192 or -window2x
 for 640x384 with exact pixel doubling. Icon equivalents are WINDOW=1
 and WINDOW=2. The window uses the desktop's 8-, 15-, 16-, 24- or
 32-bit pixel format. On an 8-bit desktop it shares the Workbench
@@ -77,6 +77,14 @@ the 320x192 image. Window mode takes precedence if both are enabled.
 
 Use -nocounters in the Shell or NOCOUNTERS in Tool Types to hide
 the CPU and FPS counters.
+
+Audio output
+------------
+
+Paula DMA is the default. Use -ahi in the Shell or add AHI to the
+icon Tool Types to use AHI Direct with the mode and mixing rate
+saved for Unit 0. The four POKEY voices are mixed to centred mono.
+AHI Direct requires ahi.device V4 or later.
 
 Workbench Tool Types
 --------------------
@@ -122,6 +130,13 @@ the emulator prints "XE banks: ... banks are copied" and copies the
 16 KB instead; this works everywhere and only costs speed. With
 -profile the per-frame bank switch count shows "(MMU remapped)" or
 "(copied)".
+
+Changes from 7.3.1.1 to 7.3.1.2
+-----------------------------
+
+- Added AHI Direct with Unit 0 settings and centred mono POKEY audio.
+- The AGA HUD displays CPU and FPS in white hardware sprites using
+  the RTG font. The C2P timing readout has been removed.
 
 Changes from 7.2.1.10 to 7.3.1.1
 ------------------------------

@@ -5,6 +5,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <graphics/view.h>
+#include <graphics/sprite.h>
 #include <exec/types.h>
 #include <dos/dos.h>
 #include <devices/inputevent.h>
@@ -39,7 +40,7 @@
 /* libnix uses this stream device only when launched from Workbench. */
 char *__stdiowin = "NIL:";
 
-#define AMIGA_PORT_REVISION "1"
+#define AMIGA_PORT_REVISION "2"
 static const char amiga_version[] __attribute__((used)) =
     "\0$VER: Atari800 " PACKAGE_VERSION "." AMIGA_PORT_REVISION "\r\n";
 
@@ -61,7 +62,6 @@ enum { AGA_WIDTH = 320, AGA_HEIGHT = 256, AGA_CROP = 192,
 static struct BitMap aga_bitmap;
 static unsigned char *aga_planes;
 static unsigned int aga_chunky[AGA_WIDTH * AGA_CROP / sizeof(unsigned int)];
-static double aga_video_seconds;
 static int experimental_aga;
 static unsigned int window_scale;
 static struct Screen *workbench_screen;
@@ -91,6 +91,10 @@ static unsigned int presented_frames;
 static unsigned char cpu_foreground;
 static unsigned char cpu_background;
 enum { HUD_COLUMNS = 19, HUD_GLYPH = 8, HUD_WIDTH = HUD_COLUMNS * HUD_GLYPH };
+enum { AGA_HUD_SPRITES = 3, AGA_HUD_SPRITE_WIDTH = 64,
+       AGA_HUD_FIRST_CHANNEL = 2, HUD_RIGHT_MARGIN = 4, HUD_TOP = 2 };
+static struct ExtSprite *aga_hud[AGA_HUD_SPRITES];
+static unsigned int aga_hud_count;
 static unsigned char hud_charset[128 * HUD_GLYPH];
 static unsigned char hud_pixels[HUD_GLYPH][HUD_WIDTH];
 static unsigned int visible_width = 320;
@@ -196,6 +200,73 @@ void PLATFORM_Sleep(double seconds)
         cpu_idle_time += PLATFORM_Time() - start;
 }
 
+static void close_aga_hud(void)
+{
+    while (aga_hud_count) {
+        struct ExtSprite *sprite = aga_hud[--aga_hud_count];
+        FreeSprite(sprite->es_SimpleSprite.num);
+        WaitTOF();
+        FreeSpriteData(sprite);
+    }
+}
+
+static void open_aga_hud(void)
+{
+    struct BitMap bitmap;
+    UWORD blank[2][HUD_GLYPH][AGA_HUD_SPRITE_WIDTH / 16] = {0};
+    struct ViewPort *viewport = &screen->ViewPort;
+    InitBitMap(&bitmap, 2, AGA_HUD_SPRITE_WIDTH, HUD_GLYPH);
+    bitmap.Planes[0] = (PLANEPTR)blank[0];
+    bitmap.Planes[1] = (PLANEPTR)blank[1];
+
+    for (unsigned int i = 0; i < AGA_HUD_SPRITES; ++i) {
+        struct ExtSprite *sprite = AllocSpriteData(&bitmap, SPRITEA_Width,
+                                                   AGA_HUD_SPRITE_WIDTH, TAG_DONE);
+        if (!sprite)
+            break;
+        if (GetExtSprite(sprite, GSTAG_SPRITE_NUM, AGA_HUD_FIRST_CHANNEL + i,
+                         TAG_DONE) < 0) {
+            FreeSpriteData(sprite);
+            break;
+        }
+        aga_hud[aga_hud_count++] = sprite;
+        ChangeExtSprite(viewport, sprite, sprite, TAG_DONE);
+        MoveSprite(viewport, &sprite->es_SimpleSprite,
+                   screen->Width - HUD_WIDTH - HUD_RIGHT_MARGIN + i * AGA_HUD_SPRITE_WIDTH,
+                   HUD_TOP);
+    }
+    if (aga_hud_count != AGA_HUD_SPRITES)
+        close_aga_hud();
+}
+
+static void draw_aga_hud(const char *label)
+{
+    enum { WORDS_PER_PLANE = AGA_HUD_SPRITE_WIDTH / 16,
+           WORDS_PER_ROW = 2 * WORDS_PER_PLANE };
+    for (unsigned int i = 0; i < aga_hud_count; ++i) {
+        /* Wide sprite DMA starts with one padded control row. Each
+           image row holds the four words of each of the two planes. */
+        UWORD *data = aga_hud[i]->es_SimpleSprite.posctldata + WORDS_PER_ROW;
+        for (unsigned int row = 0; row < HUD_GLYPH; ++row) {
+            for (unsigned int word = 0; word < WORDS_PER_PLANE; ++word) {
+                unsigned int col = i * (AGA_HUD_SPRITE_WIDTH / HUD_GLYPH) + 2 * word;
+                UWORD pixels = 0;
+                if (col < HUD_COLUMNS) {
+                    unsigned int left = (unsigned char)label[col] & 0x7f;
+                    pixels = hud_charset[left * HUD_GLYPH + row] << 8;
+                }
+                if (++col < HUD_COLUMNS) {
+                    unsigned int right = (unsigned char)label[col] & 0x7f;
+                    pixels |= hud_charset[right * HUD_GLYPH + row];
+                }
+                data[row * WORDS_PER_ROW + word] = pixels;
+                data[row * WORDS_PER_ROW + WORDS_PER_PLANE + word] = pixels;
+            }
+        }
+        CacheClearE(data, HUD_GLYPH * WORDS_PER_ROW * sizeof(*data), CACRF_ClearD);
+    }
+}
+
 static void update_cpu_meter(void)
 {
     const double now = Util_time();
@@ -218,18 +289,12 @@ static void update_cpu_meter(void)
     if (window_scale) {
         snprintf(window_title, sizeof(window_title), "Atari800  CPU %u%%  FPS %.1f", percent, fps);
         SetWindowTitles(window, window_title, (STRPTR)-1);
-    } else if (experimental_aga) {
-        char aga_label[50];
-        snprintf(aga_label, sizeof(aga_label), "CPU %u%% FPS %.1f C2P %.2f ms",
-                 percent, fps, presented_frames ? 1000.0 * aga_video_seconds / presented_frames : 0.0);
-        SetAPen(window->RPort, cpu_foreground);
-        SetBPen(window->RPort, cpu_background);
-        SetDrMd(window->RPort, JAM2);
-        Move(window->RPort, 4, window->RPort->TxBaseline + 2);
-        Text(window->RPort, aga_label, strlen(aga_label));
-        aga_video_seconds = 0.0;
     } else {
         snprintf(label, sizeof(label), "CPU %3u%%  FPS %5.1f", percent, fps);
+        if (experimental_aga)
+            draw_aga_hud(label);
+    }
+    if (!window_scale && !experimental_aga) {
         for (unsigned int column = 0; column < HUD_COLUMNS; ++column) {
             const unsigned int character = (unsigned char)label[column] & 0x7f;
             const unsigned char *glyph = hud_charset + character * HUD_GLYPH;
@@ -240,7 +305,7 @@ static void update_cpu_meter(void)
                         bits & 0x80 ? cpu_foreground : cpu_background;
             }
         }
-        const unsigned int left = screen->Width - HUD_WIDTH - 4;
+        const unsigned int left = screen->Width - HUD_WIDTH - HUD_RIGHT_MARGIN;
         WriteChunkyPixels(window->RPort, left, 2, left + HUD_WIDTH - 1, 2 + HUD_GLYPH - 1,
                           hud_pixels[0], HUD_WIDTH);
     }
@@ -340,6 +405,14 @@ void PLATFORM_PaletteUpdate(void)
         palette[2 + index * 3] = Colours_GetG(index) * 0x01010101UL;
         palette[3 + index * 3] = Colours_GetB(index) * 0x01010101UL;
     }
+    /* Non-attached sprite colour 3 shares the AGA playfield palette.
+       Use the odd entries for channels 2/3 and 4. */
+    for (unsigned int i = 0; i < aga_hud_count; ++i) {
+        unsigned int pen = 16 + (aga_hud[i]->es_SimpleSprite.num / 2) * 4 + 3;
+        palette[1 + pen * 3] = 0xffffffffUL;
+        palette[2 + pen * 3] = 0xffffffffUL;
+        palette[3 + pen * 3] = 0xffffffffUL;
+    }
     LoadRGB32(&screen->ViewPort, palette);
 }
 
@@ -350,6 +423,7 @@ int PLATFORM_Exit(int run_monitor)
        removed here, before the code it points to goes away. */
     PCPROF_Stop();
     XEBANK_Exit();
+    close_aga_hud();
     if (window) {
         CloseWindow(window);
         window = NULL;
@@ -454,6 +528,8 @@ static int open_aga_display(void)
         return FALSE;
     if (blank_pointer)
         SetPointer(window, blank_pointer, 1, 16, 0, 0);
+    if (show_counters)
+        open_aga_hud();
     visible_width = AGA_WIDTH;
     register unsigned long w __asm("d0") = AGA_WIDTH;
     register unsigned long h __asm("d1") = AGA_CROP;
@@ -619,7 +695,6 @@ static void copy_rtg_span(unsigned int *previous, const unsigned int *pixels,
 
 static void display_aga_screen(void)
 {
-    const double start = show_counters ? Util_time() : 0;
     const unsigned char *source = (const unsigned char *)Screen_atari
         + ((Screen_HEIGHT - AGA_CROP) / 2) * Screen_WIDTH
         + (Screen_WIDTH - AGA_WIDTH) / 2;
@@ -631,8 +706,6 @@ static void display_aga_screen(void)
     __asm volatile("jsr _c2p1x1_8_c5_040"
                    : "+r"(input), "+r"(output)
                    : : "d0", "d1", "cc", "memory");
-    if (show_counters)
-        aga_video_seconds += Util_time() - start;
 }
 
 static void blit_workbench_window(unsigned int x, unsigned int y,
@@ -1064,6 +1137,7 @@ static int read_workbench_tooltypes(char **args, char **paths)
     if (icon) {
         if (icon->do_ToolTypes) {
             show_counters = FindToolType(icon->do_ToolTypes, "NOCOUNTERS") == NULL;
+            Atari800_use_ahi = FindToolType(icon->do_ToolTypes, "AHI") != NULL;
             experimental_aga = FindToolType(icon->do_ToolTypes, "AGA") != NULL;
             const char *scale = FindToolType(icon->do_ToolTypes, "WINDOW");
             if (scale)
@@ -1131,6 +1205,7 @@ int main(int argc, char **argv)
             puts("  -nocounters         Hide the CPU and FPS counters");
             puts("  -window             Workbench window at 320x192");
             puts("  -window2x           Workbench window at 640x384");
+            puts("  -ahi                AHI Direct using Unit 0 (mono)");
             puts("  -aga                Experimental 256-colour PAL AGA video");
             puts("  -profile            Print emulation and blit times every 2 seconds");
             puts("  -pcprof             Sample the PC and write T:Atari800.pcprof at exit;");
@@ -1142,6 +1217,8 @@ int main(int argc, char **argv)
             window_scale = 1;
         else if (strcmp(argv[i], "-window2x") == 0)
             window_scale = 2;
+        else if (strcmp(argv[i], "-ahi") == 0)
+            Atari800_use_ahi = TRUE;
         else if (strcmp(argv[i], "-aga") == 0)
             experimental_aga = TRUE;
         else if (strcmp(argv[i], "-profile") == 0)

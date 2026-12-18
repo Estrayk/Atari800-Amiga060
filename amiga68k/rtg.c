@@ -40,7 +40,7 @@
 /* libnix uses this stream device only when launched from Workbench. */
 char *__stdiowin = "NIL:";
 
-#define AMIGA_PORT_REVISION "2"
+#define AMIGA_PORT_REVISION "3"
 static const char amiga_version[] __attribute__((used)) =
     "\0$VER: Atari800 " PACKAGE_VERSION "." AMIGA_PORT_REVISION "\r\n";
 
@@ -1027,6 +1027,8 @@ static int keypad_joystick(unsigned int raw)
 int PLATFORM_Keyboard(void)
 {
     struct IntuiMessage *message;
+    if (UI_is_active)
+        held_raw = -1;
     if (SetSignal(0, SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C) {
         closing = TRUE;
         return AKEY_EXIT;
@@ -1056,15 +1058,27 @@ int PLATFORM_Keyboard(void)
 
         const unsigned int raw = message->Code & 0x7f;
         const int down = !(message->Code & IECODE_UP_PREFIX);
+        const int repeat = down && (message->Qualifier & IEQUALIFIER_REPEAT);
         /* Keypad * restarts the PC profile, e.g. once the game is running. */
         if (pc_profile && raw == 0x5d) {
-            if (down)
+            if (down && !repeat)
                 PCPROF_Reset();
             ReplyMsg((struct Message *)message);
             continue;
         }
         const int mask = console_mask(raw);
         INPUT_key_shift = !!(message->Qualifier & (IEQUALIFIER_LSHIFT | IEQUALIFIER_RSHIFT));
+        if (repeat) {
+            /* Only cursor navigation repeats in the menu. A repeat left
+               in the queue after loss of focus must not start a press. */
+            int key = AKEY_NONE;
+            if (UI_is_active && keys_down[raw] && raw >= 0x4c && raw <= 0x4f)
+                key = map_amiga_key(raw, message);
+            ReplyMsg((struct Message *)message);
+            if (key != AKEY_NONE)
+                return key;
+            continue;
+        }
         const int new_press = down && !keys_down[raw];
         keys_down[raw] = down;
         if (mask) {
@@ -1079,7 +1093,7 @@ int PLATFORM_Keyboard(void)
         }
         if (new_press && (!keypad_joystick(raw) || UI_is_active)) {
             const int key = map_amiga_key(raw, message);
-            if (key >= 0) {
+            if (key >= 0 && !UI_is_active) {
                 held_raw = raw;
                 held_atari = key;
             }
@@ -1206,7 +1220,7 @@ int main(int argc, char **argv)
             puts("  -window             Workbench window at 320x192");
             puts("  -window2x           Workbench window at 640x384");
             puts("  -ahi                AHI Direct using Unit 0 (mono)");
-            puts("  -aga                Experimental 256-colour PAL AGA video");
+            puts("  -aga                256-colour PAL AGA video");
             puts("  -profile            Print emulation and blit times every 2 seconds");
             puts("  -pcprof             Sample the PC and write T:Atari800.pcprof at exit;");
             puts("                      keypad * restarts the sampling");

@@ -77,8 +77,10 @@ const unsigned char UI_BASIC_key_to_ascii[256] =
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
 };
 
+#ifndef AMIGA_PAULA
 #define KB_DELAY       20
 #define KB_AUTOREPEAT  3
+#endif
 
 static int GetKeyPress(void)
 {
@@ -89,7 +91,8 @@ static int GetKeyPress(void)
 
 	PLATFORM_DisplayScreen();
 
-	for (;;) {  
+#ifndef AMIGA_PAULA
+	for (;;) {
 		static int rep = KB_DELAY;
 		if (PLATFORM_Keyboard() == AKEY_NONE) {
 			rep = KB_DELAY;
@@ -103,10 +106,18 @@ static int GetKeyPress(void)
 		rep--;
 		Atari800_Sync();
 	}
+#endif
 
-	do { 
+	do {
+#ifdef AMIGA_PAULA
+		/* IDCMP supplies menu key edges and native cursor repeat. */
+		keycode = PLATFORM_Keyboard();
+		if (keycode == AKEY_NONE)
+			Util_sleep(0.01);
+#else
 		Atari800_Sync();
 		keycode = PLATFORM_Keyboard();
+#endif
 		switch (keycode) {
 		case AKEY_WARMSTART:
 			UI_alt_function = UI_MENU_RESETW;

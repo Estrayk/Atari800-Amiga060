@@ -1,7 +1,7 @@
 # Atari800 for Amiga 68060
 
-Version **7.3.1.2** is an AmigaOS port of Atari800 7.3.1. It supports
-P96 RTG and experimental PAL AGA output, with POKEY audio played
+Version **7.3.1.3** is an AmigaOS port of Atari800 7.3.1. It supports
+P96 RTG and PAL AGA output, with POKEY audio played
 through Paula DMA by default. Use `-ahi` or the `AHI` icon Tool Type
 for AHI Direct with the Unit 0 settings and centred mono audio.
 It needs a 68060 (or a compatible accelerator such as

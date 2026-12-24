@@ -12,7 +12,7 @@ Atari800 7.3.1.4 for AmigaOS
 
 Atari800 emulates the Atari 400, 800, XL and XE computers and the
 Atari 5200 console. This port brings Atari800 7.3.1 to 68060 Amigas
-with P96 RTG or PAL AGA graphics and Paula sound.
+with P96 RTG or PAL AGA graphics and Paula or AHI sound.
 
 
 Features
@@ -22,7 +22,8 @@ Features
   the undocumented opcodes.
 - 320x240 RTG by default, with a centered crop. Select 384x272
   in Display Settings for a wider view. Both modes are unscaled.
-- Four POKEY voices played through Paula AUD0-AUD3 using direct DMA.
+- Paula or AHI sound. Paula plays the four POKEY voices on AUD0-AUD3
+  using direct DMA; AHI plays them mixed to centred mono.
 - CPU usage and FPS counters. In window mode they appear in the title bar.
 - Support for Atari disk images (ATR), cartridges (CAR) and
   executables (XEX).

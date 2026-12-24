@@ -8,7 +8,8 @@ Estrayk maintains the AmigaOS 68060 RTG port. The 7.2.1.9 ANTIC and RTG optimiza
 
 ## Components and acknowledgments
 
-- **6502 core:** Karel Rous (Empty Head), Gerhard Janka, and the Atari800 Development Team. The Amiga port adapts the Falcon assembly core. The original source includes its copyright notice, and [the Falcon port documentation](DOC/INSTALL.falcon) records the contributions of Petr Stehlik and Miro Kropacek.
+- **6502 core for the 68060:** [cpu6502_060.asm](amiga68k/cpu6502_060.asm), used since 7.3.1.4, was written from scratch for this port by Claude.
+- **Falcon 6502 core:** Used until 7.3.1.3 and still available as a build option. Karel Rous (Empty Head), Gerhard Janka, and the Atari800 Development Team. The Amiga port adapts the Falcon assembly core. The original source includes its copyright notice, and [the Falcon port documentation](DOC/INSTALL.falcon) records the contributions of Petr Stehlik and Miro Kropacek.
 - **POKEY emulation:** Ron Fries wrote the sound core used by the Paula backend. The upstream sources also include Michael Borisov's alternative POKEY engine. See the copyright notices in [pokeysnd.c](src/pokeysnd.c) and [mzpokeysnd.c](src/mzpokeysnd.c).
 - **Altirra firmware and character set:** Avery Lee. The firmware in [src/roms](src/roms) is Altirra replacement firmware. Redistribution permissions and copyright dates are recorded in the ROM source files. Keep those notices with copies. See [emuos](emuos) for the firmware source.
 - **AGA chunky-to-planar conversion:** Mikael Kalms. The included 8-plane routine is public domain as stated in its source header.

@@ -2,11 +2,12 @@ Short:        Atari 8-bit and 5200 emulator
 Author:       David Firth, Atari800 Development Team, Estrayk (Amiga port)
 Uploader:     estrayk33@gmail.com
 Type:         misc/emu
-Version:      7.3.1.3
+Version:      7.3.1.4
 Architecture: m68k-amigaos
 Requires:     AmigaOS 3.2, 68060, P96 RTG or AGA; mmu.library recommended
+Replaces:     misc/emu/Atari800-RTG.lha
 
-Atari800 7.3.1.3 for AmigaOS
+Atari800 7.3.1.4 for AmigaOS
 ============================
 
 Atari800 emulates the Atari 400, 800, XL and XE computers and the
@@ -17,7 +18,8 @@ with P96 RTG or PAL AGA graphics and Paula sound.
 Features
 --------
 
-- Atari Falcon 68k assembly 6502 core adapted for AmigaOS.
+- 6502 core written in assembly for the 68060, cycle-exact and with
+  the undocumented opcodes.
 - 320x240 RTG by default, with a centered crop. Select 384x272
   in Display Settings for a wider view. Both modes are unscaled.
 - Four POKEY voices played through Paula AUD0-AUD3 using direct DMA.
@@ -43,6 +45,10 @@ to keep your settings.
 
 Connect a joystick to the second Amiga controller port, or use
 numeric keypad 8/2/4/6 for directions and keypad 0 for fire.
+
+F8 is the Atari key during emulation. The menu's Enter Monitor
+action currently exits the Amiga port and returns to Workbench
+when launched from its icon.
 
 Frame skip
 ----------
@@ -106,9 +112,11 @@ Credits and license
 Atari800 was originally written by David Firth and is maintained
 by the Atari800 Development Team. The AmigaOS 68060 port is by Estrayk.
 
-The Falcon assembly CPU core is credited to Karel Rous (Empty Head),
-Gerhard Janka and the Atari800 Development Team. Thanks to Petr Stehlik
-and Miro Kropacek for their work on the Falcon port, to Ron Fries for
+The 68060 6502 core was written by Claude (Anthropic) for this port.
+Versions up to 7.3.1.3 used the Falcon assembly core by Karel Rous
+(Empty Head), Gerhard Janka and the Atari800 Development Team; it is
+still in the sources. Thanks to them, to Petr Stehlik and Miro
+Kropacek for their work on the Falcon port, to Ron Fries for
 the POKEY sound core, to Mikael Kalms for the AGA 8-plane C2P routine,
 and to Avery Lee for the Altirra firmware and character set.
 
@@ -130,6 +138,24 @@ the emulator prints "XE banks: ... banks are copied" and copies the
 16 KB instead; this works everywhere and only costs speed. With
 -profile the per-frame bank switch count shows "(MMU remapped)" or
 "(copied)".
+
+Changes from 7.3.1.3 to 7.3.1.4
+-----------------------------
+
+- New 6502 core, written from scratch in assembly for the 68060. It
+  replaces the Atari Falcon core used until now. It is ordered for the
+  two 68060 pipelines and uses no instruction that the 68060 emulates
+  in software.
+- The core alone runs plain 6502 code 1.8 times as fast as the old one
+  on a 93 MHz 68060. Most of the time of a frame goes to drawing, so
+  whole programs gain less: about 3 % in Prince of Persia and 6 % in
+  the lighter parts of the cdrug demo.
+- Busy-wait loops are skipped sooner: a loop that goes on in the next
+  scan line no longer has to be recognized again.
+- Fixed: CLI with an IRQ pending took the IRQ and also cleared the
+  request, unlike the C core of Atari800.
+- Checked against the C core of Atari800: identical screen and memory
+  in every frame of ten demos and games, and identical state files.
 
 Changes from 7.3.1.2 to 7.3.1.3
 -----------------------------

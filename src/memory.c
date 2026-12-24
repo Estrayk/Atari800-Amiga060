@@ -57,8 +57,15 @@
 #ifdef MEMORY_BANK_REMAP
 /* The platform may move this to page-aligned memory (PLATFORM_Initialise),
    so that the 0x4000-0x7fff window can be remapped by the MMU. */
-static UBYTE memory_storage[65536 + 2] MEMORY_COPY_ALIGN;
+static UBYTE memory_storage[65536 + 4 + 256] MEMORY_COPY_ALIGN;
 UBYTE *MEMORY_mem = memory_storage;
+
+/* cpu6502_060.asm compares pages in host addresses, so MEMORY_mem must start
+   at a multiple of 256. Called before anything is put there. */
+void MEMORY_AlignStorage(void)
+{
+	MEMORY_mem = (UBYTE *) (((unsigned long) memory_storage + 255) & ~255UL);
+}
 #else
 UBYTE MEMORY_mem[65536 + 2] MEMORY_COPY_ALIGN;
 #endif

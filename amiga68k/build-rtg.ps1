@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$ToolchainBin, [int]$SmokeFrames = 0, [switch]$ProfileMap)
+param([Parameter(Mandatory)][string]$ToolchainBin, [int]$SmokeFrames = 0, [switch]$ProfileMap, [ValidateSet('060','falcon')][string]$Core = '060')
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $src = Join-Path $root '../src'
@@ -18,7 +18,12 @@ $flags = @()
 $cpuObject = Join-Path $root 'cpu-amiga.o'
 $cpuFlags = @()
 if ($ProfileMap) { $cpuFlags += '-DPC6502_SAMPLE=1' }
-& "$tc\vasmm68k_mot.exe" -m68060 -Fhunk -phxass -DNEW_CYCLE_EXACT=1 -DMEMORY_MEM_POINTER=1 @cpuFlags -o $cpuObject "$root/cpu-amiga.asm"
+if ($Core -eq 'falcon') {
+    & "$tc\vasmm68k_mot.exe" -m68060 -Fhunk -phxass -DNEW_CYCLE_EXACT=1 -DMEMORY_MEM_POINTER=1 @cpuFlags -o $cpuObject "$root/cpu-amiga.asm"
+} else {
+    $flags += '-DCPU6502_060=1'
+    & "$tc\vasmm68k_mot.exe" -m68060 -Fhunk -phxass -DATARI800=1 -o $cpuObject "$root/cpu6502_060.asm"
+}
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $c2pObject = Join-Path $root 'c2p1x1_8_c5_040.o'
 & "$tc\vasmm68k_mot.exe" -m68060 -Fhunk -phxass -o $c2pObject "$root/c2p1x1_8_c5_040.s"

@@ -255,13 +255,13 @@ int XEBANK_Initialise(void)
 		return FALSE;
 	}
 	/* MEMORY_mem in pages of its own, so the window pages can be remapped */
-	mem = alloc_aligned(&mem_block, 65536 + 2, page_size);
+	mem = alloc_aligned(&mem_block, 65536 + 4, page_size);
 	if (mem == NULL) {
 		CloseLibrary(MMUBase);
 		MMUBase = NULL;
 		return FALSE;
 	}
-	memcpy(mem, MEMORY_mem, 65536 + 2);
+	memcpy(mem, MEMORY_mem, 65536 + 4);
 	MEMORY_mem = mem;
 	DIAG("init page %lu MEMORY_mem %p raw %p size %lu\n", page_size, mem, mem_block.raw, mem_block.size);
 	align_for_banks = page_size;

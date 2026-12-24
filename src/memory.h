@@ -37,6 +37,8 @@
 
 #ifdef MEMORY_BANK_REMAP
 extern UBYTE *MEMORY_mem;
+/* Moves MEMORY_mem to a multiple of 256; call before using it. */
+void MEMORY_AlignStorage(void);
 /* Restores the 0x4000-0x7fff window's own pages; call before exit. */
 void MEMORY_BankRemapExit(void);
 #else

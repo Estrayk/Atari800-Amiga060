@@ -5,7 +5,8 @@
 #     TOOLCHAIN=/opt/amiga/bin   directory with m68k-amigaos-gcc and vasmm68k_mot
 #     OUTPUT=Atari800-RTG        executable name, written to amiga68k/
 #     OPT=-O2                    optimisation flags
-#     CYCLE_EXACT=1              0 builds without NEW_CYCLE_EXACT
+#     CORE=060                   6502 core: 060 (cpu6502_060.asm) or falcon (cpu-amiga.asm)
+#     CYCLE_EXACT=1              0 builds without NEW_CYCLE_EXACT (CORE=falcon only)
 #     PROFILE_MAP=1              link map + 6502 PC publishing for -pcprof
 #     EXTRA_CFLAGS=...           added to the gcc command line
 set -e
@@ -15,6 +16,7 @@ tc=${TOOLCHAIN:-/opt/amiga/bin}
 output=${OUTPUT:-Atari800-RTG}
 opt=${OPT:--O2}
 cycle_exact=${CYCLE_EXACT:-1}
+core=${CORE:-060}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -42,7 +44,13 @@ if [ "${PROFILE_MAP:-0}" = 1 ]; then
 	cflags="$cflags -ffunction-sections -Wl,-Map=$root/$output.map"
 fi
 
-"$tc/vasmm68k_mot" $asflags -quiet -o "$root/cpu-amiga.o" "$root/cpu-amiga.asm"
+if [ "$core" = falcon ]; then
+	"$tc/vasmm68k_mot" $asflags -quiet -o "$root/cpu-amiga.o" "$root/cpu-amiga.asm"
+else
+	[ "$cycle_exact" = 1 ] || { echo "CYCLE_EXACT=0 needs CORE=falcon" >&2; exit 1; }
+	cflags="$cflags -DCPU6502_060=1"
+	"$tc/vasmm68k_mot" -m68060 -Fhunk -phxass -DATARI800=1 -quiet -o "$root/cpu-amiga.o" "$root/cpu6502_060.asm"
+fi
 "$tc/vasmm68k_mot" -m68060 -Fhunk -phxass -quiet -o "$root/c2p1x1_8_c5_040.o" "$root/c2p1x1_8_c5_040.s"
 platform="$root/rtg.c $root/paula.c"
 [ -f "$root/xebank.c" ] && platform="$platform $root/xebank.c"

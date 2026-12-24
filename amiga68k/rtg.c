@@ -635,6 +635,7 @@ int PLATFORM_Initialise(int *argc, char *argv[])
     (void)argc;
     (void)argv;
 
+    MEMORY_AlignStorage();
     /* Moves MEMORY_mem to page-aligned memory for MMU bank switching. */
     if (XEBANK_Initialise())
         atexit(XEBANK_Free);

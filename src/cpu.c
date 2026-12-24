@@ -103,7 +103,9 @@ unsigned int CPU_remember_jmp_curpos = 0;
 #endif /* MONITOR_BREAK */
 
 UBYTE CPU_cim_encountered = FALSE;
+#ifndef CPU6502_060 /* these are part of the CPU context in cpu6502_060.asm */
 UBYTE CPU_IRQ;
+#endif
 UBYTE CPU_delayed_nmi;
 
 #if defined(NEW_CYCLE_EXACT) && !defined(FALCON_CPUASM)
@@ -381,6 +383,9 @@ void CPU_NMI(void)
 	if(CPU_delayed_nmi > 0)
 		CPU_GO(ANTIC_xpos_limit + CPU_delayed_nmi);
 
+#ifdef CPU6502_060
+	CPU_GetStatus();	/* CPU_regP is not kept complete between calls */
+#endif
 	S = CPU_regS;
 	PHW(CPU_regPC);
 	PHPB0;
@@ -621,7 +626,9 @@ void CPU_GO(int limit)
 
 	UPDATE_LOCAL_REGS;
 
+#ifndef CPU6502_060 /* CPU_GO_m68k() does it */
 	CPUCHECKIRQ;
+#endif
 
 #ifndef FALCON_CPUASM
 	while (ANTIC_xpos < ANTIC_xpos_limit) {
